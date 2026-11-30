@@ -3,10 +3,7 @@ name = "pyknora"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
-authors = [
-    { name = "flyfish1204", email = "yaoxuechen2004@163.com" }
-]
-requires-python = ">=3.13"
+requires-python = ">=3.13.7"
 dependencies = []
 
 [project.scripts]

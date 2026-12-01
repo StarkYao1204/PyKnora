@@ -1,0 +1,306 @@
+"""Behavioral and fault-injection tests for the 7 deterministic port fakes."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from uuid import UUID, uuid4
+
+import pytest
+from pydantic import SecretStr
+
+from pyknora.devtools.compat.clock import FakeClock
+from pyknora.devtools.compat.dtos import (
+    AttemptRef,
+    AuditEventInput,
+    AuthPrincipal,
+    EmbeddingMigrationPlan,
+    ExecutionBudget,
+    ExecutionContext,
+    ModelRuntime,
+    RunOutcome,
+    RunStartSpec,
+    SearchEntry,
+    SourceLocator,
+    SourceRef,
+    VersionRef,
+)
+from pyknora.devtools.compat.enums import (
+    AuditOutcome,
+    GrantLevel,
+    ModelConfigStatus,
+    ModelType,
+    Role,
+    RunKind,
+    RunStatus,
+)
+from pyknora.devtools.compat.errors import DomainError
+from pyknora.devtools.fakes import (
+    FakeAuthzPort,
+    FakeContentReader,
+    FakeIndexWritePort,
+    FakeModelConfigPort,
+    FakeModelProviderPort,
+    FakeRetrievalPort,
+    FakeRunPort,
+    FaultInjector,
+    FaultRule,
+    InMemoryIndexStore,
+    vector_sample_sha256,
+)
+from pyknora.devtools.seeds import load_tenant_seed_dataset, seed_into_fake_authz
+
+
+@pytest.mark.asyncio
+async def test_authz_cross_tenant_roles_and_immediate_revocation() -> None:
+    dataset = load_tenant_seed_dataset()
+    authz = FakeAuthzPort()
+    seed_into_fake_authz(dataset, authz)
+
+    ws_a = dataset.workspace_by_key("tenant_a").workspace_id
+    ws_b = dataset.workspace_by_key("tenant_b").workspace_id
+    kb_a = dataset.kb_by_key("kb_a_policies").kb_id
+    kb_b = dataset.kb_by_key("kb_b_policies").kb_id
+    alice = dataset.user_by_key("alice_cross_role").user_id
+    carol = dataset.user_by_key("carol_user_a").user_id
+
+    # Same user is ADM in tenant A and USE in tenant B.
+    principal = AuthPrincipal(user_id=alice, auth_session_id=uuid4())
+    ctx_a = await authz.resolve(principal, ws_a, uuid4())
+    ctx_b = await authz.resolve(principal, ws_b, uuid4())
+    assert ctx_a.role == Role.WORKSPACE_ADMIN
+    assert ctx_b.role == Role.KNOWLEDGE_USER
+
+    # Cross-tenant KB request fails whole batch with 403 FORBIDDEN.
+    with pytest.raises(DomainError) as exc_info:
+        await authz.require_kbs(ctx_a, [kb_a, kb_b], GrantLevel.READ)
+    assert exc_info.value.code == "FORBIDDEN"
+    assert exc_info.value.http_status == 403
+
+    # Revoking Carol's grant takes effect immediately on recheck_actor.
+    scope = await authz.recheck_actor(ws_a, carol, [kb_a], GrantLevel.READ)
+    assert scope.kb_ids == (kb_a,)
+    authz.revoke_grant(ws_a, kb_a, carol)
+    with pytest.raises(DomainError) as revoked_err:
+        await authz.recheck_actor(ws_a, carol, [kb_a], GrantLevel.READ)
+    assert revoked_err.value.code == "FORBIDDEN"
+
+
+@pytest.mark.asyncio
+async def test_run_port_single_terminal_status_and_audit() -> None:
+    clock = FakeClock()
+    runs = FakeRunPort(clock=clock)
+    dataset = load_tenant_seed_dataset()
+    authz = FakeAuthzPort()
+    seed_into_fake_authz(dataset, authz)
+    ws_a = dataset.workspace_by_key("tenant_a").workspace_id
+    alice = dataset.user_by_key("alice_cross_role").user_id
+    ctx = await authz.resolve(
+        AuthPrincipal(user_id=alice, auth_session_id=uuid4()), ws_a, uuid4()
+    )
+
+    run = await runs.start(RunStartSpec(context=ctx, kind=RunKind.INGEST))
+    assert run.status == RunStatus.RUNNING
+    clock.advance(timedelta(seconds=5))
+
+    finished = await runs.finish(
+        ctx, run.run_id, RunOutcome(status=RunStatus.COMPLETED)
+    )
+    assert finished.status == RunStatus.COMPLETED
+    first_finished_at = finished.finished_at
+
+    # Second concurrent terminal attempt must keep original terminal state.
+    clock.advance(timedelta(seconds=10))
+    second = await runs.finish(ctx, run.run_id, RunOutcome(status=RunStatus.CANCELLED))
+    assert second.status == RunStatus.COMPLETED
+    assert second.finished_at == first_finished_at
+
+    await runs.audit(
+        AuditEventInput(
+            context=ctx,
+            action="kb.read",
+            outcome=AuditOutcome.DENIED,
+            target_type="knowledge_base",
+            reason_code="FORBIDDEN",
+        )
+    )
+    assert len(runs.list_audits(ws_a)) == 1
+
+
+@pytest.mark.asyncio
+async def test_index_write_embedding_retrieval_and_migration_isolation() -> None:
+    clock = FakeClock()
+    faults = FaultInjector()
+    store = InMemoryIndexStore()
+    authz = FakeAuthzPort()
+    dataset = load_tenant_seed_dataset()
+    seed_into_fake_authz(dataset, authz)
+
+    ws_a = dataset.workspace_by_key("tenant_a").workspace_id
+    kb_a = dataset.kb_by_key("kb_a_policies").kb_id
+    bob = dataset.user_by_key("bob_contributor_a").user_id
+
+    model_cfg = FakeModelConfigPort(fault_injector=faults)
+    cfg_v1 = UUID("10000000-0000-4000-8000-000000000501")
+    cfg_v2 = UUID("10000000-0000-4000-8000-000000000502")
+    model_cfg.register_config(
+        ModelRuntime(
+            workspace_id=ws_a,
+            model_config_id=cfg_v1,
+            model_type=ModelType.EMBEDDING,
+            config_version=1,
+            provider="mock",
+            endpoint="https://mock-embeddings/v1/embeddings",
+            model_name="mock-embed-384",
+            api_key=SecretStr("sk-test-v1"),
+            timeout_ms=5000,
+            embedding_dimension=8,
+        ),
+        status=ModelConfigStatus.ACTIVE,
+    )
+    model_cfg.register_config(
+        ModelRuntime(
+            workspace_id=ws_a,
+            model_config_id=cfg_v2,
+            model_type=ModelType.EMBEDDING,
+            config_version=2,
+            provider="mock",
+            endpoint="https://mock-embeddings/v1/embeddings",
+            model_name="mock-embed-512",
+            api_key=SecretStr("sk-test-v2"),
+            timeout_ms=5000,
+            embedding_dimension=12,
+        ),
+        status=ModelConfigStatus.DRAFT,
+    )
+
+    provider = FakeModelProviderPort(model_cfg, clock=clock, fault_injector=faults)
+    index_writer = FakeIndexWritePort(store=store, fault_injector=faults)
+    reader = FakeContentReader(authz=authz, store=store, fault_injector=faults)
+    retrieval = FakeRetrievalPort(
+        store=store, model_config=model_cfg, fault_injector=faults
+    )
+
+    ctx = await authz.resolve(
+        AuthPrincipal(user_id=bob, auth_session_id=uuid4()), ws_a, uuid4()
+    )
+    budget = ExecutionBudget(
+        deadline_at=clock.now() + timedelta(seconds=30),
+        remaining_steps=10,
+        remaining_tokens=4000,
+        remaining_calls=10,
+    )
+    exec_ctx = ExecutionContext(auth=ctx, run_id=uuid4(), budget=budget)
+
+    # Inject a fail-once rate limit fault to verify deterministic fault injection & retry.
+    faults.add_rule(
+        FaultRule(
+            port="ModelProviderPort",
+            method="embed_texts",
+            error_code="RATE_LIMITED",
+            on_call=1,
+            remaining_hits=1,
+            retryable=True,
+        )
+    )
+    with pytest.raises(DomainError) as rl_err:
+        await provider.embed_texts(exec_ctx, ["住宿费上限 500 元"])
+    assert rl_err.value.code == "RATE_LIMITED"
+    assert rl_err.value.retryable is True
+
+    # Retry succeeds deterministically.
+    batch_1 = await provider.embed_texts(exec_ctx, ["住宿费上限 500 元", "餐补 100 元"])
+    batch_1_repeat = await provider.embed_texts(
+        exec_ctx, ["住宿费上限 500 元", "餐补 100 元"]
+    )
+    assert batch_1.dimension == 8
+    assert batch_1.vectors == batch_1_repeat.vectors
+
+    # Write entries idempotently using AttemptRef.
+    doc_id = uuid4()
+    ver_id = uuid4()
+    chunk_id = uuid4()
+    attempt = AttemptRef(
+        workspace_id=ws_a,
+        job_id=uuid4(),
+        attempt_id=uuid4(),
+        attempt_no=1,
+        target_id=ver_id,
+    )
+    ref = SourceRef(
+        workspace_id=ws_a,
+        kb_id=kb_a,
+        document_id=doc_id,
+        version_id=ver_id,
+        chunk_id=chunk_id,
+    )
+    entry = SearchEntry(
+        ref=ref,
+        embedding_config_id=cfg_v1,
+        dimension=8,
+        embedding=batch_1.vectors[0],
+        keyword_tokens=["住宿费", "500"],
+    )
+
+    # Stale/unregistered attempt is rejected.
+    with pytest.raises(DomainError) as stale_err:
+        await index_writer.upsert_pending(attempt, [entry])
+    assert stale_err.value.code == "INVALID_STATE"
+
+    index_writer.set_valid_attempt(attempt)
+    assert await index_writer.upsert_pending(attempt, [entry]) == 1
+    assert await index_writer.upsert_pending(attempt, [entry]) == 1
+    assert len(index_writer.query_entries(workspace_id=ws_a, version_id=ver_id)) == 1
+
+    reader.register_chunk(
+        ref,
+        title="reimbursement_policy_v1.txt",
+        text="一线城市住宿费上限 500 元",
+        locator=SourceLocator(kind="TEXT_LINES", line_start=1, line_end=2),
+    )
+    reader.register_active_version(ws_a, kb_a, doc_id, ver_id)
+
+    scope = await authz.require_kbs(ctx, [kb_a], GrantLevel.READ)
+    active_scope = await reader.active_scope(scope)
+    hits = await retrieval.hybrid_search(active_scope, "住宿费 500", budget)
+    assert len(hits) == 1
+    assert hits[0].ref.version_id == ver_id
+
+    # Migration plan produces distinct vectors & hashes under cfg_v2 without mixing search.
+    plan = EmbeddingMigrationPlan(
+        plan_id=uuid4(),
+        workspace_id=ws_a,
+        from_config_id=cfg_v1,
+        to_config_id=cfg_v2,
+        active_version_snapshot_sha256="a" * 64,
+        created_at=clock.now(),
+    )
+    model_cfg.register_migration_plan(plan)
+    batch_2 = await provider.embed_texts(
+        exec_ctx, ["住宿费上限 500 元"], migration_plan=plan
+    )
+    assert batch_2.dimension == 12
+    assert batch_2.model_config_id == cfg_v2
+    assert vector_sample_sha256([batch_1.vectors[0]]) != vector_sample_sha256(
+        batch_2.vectors
+    )
+
+    # Dimension mismatch fault rule triggers UPSTREAM_BAD_RESPONSE.
+    faults.add_rule(
+        FaultRule(
+            port="ModelProviderPort",
+            method="embed_texts",
+            error_code="DIM_MISMATCH",
+            remaining_hits=1,
+            override_dimension=99,
+        )
+    )
+    with pytest.raises(DomainError) as dim_err:
+        await provider.embed_texts(exec_ctx, ["test"])
+    assert dim_err.value.code == "UPSTREAM_BAD_RESPONSE"
+
+    # Deleting version removes index entries.
+    deleted = await index_writer.delete_version(
+        VersionRef(workspace_id=ws_a, kb_id=kb_a, document_id=doc_id, version_id=ver_id)
+    )
+    assert deleted == 1
+    assert index_writer.query_entries(workspace_id=ws_a, version_id=ver_id) == []

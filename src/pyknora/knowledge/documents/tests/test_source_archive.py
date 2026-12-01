@@ -11,10 +11,12 @@
 from __future__ import annotations
 
 from pyknora.knowledge.documents.api import SourceArchiveApi, to_source_archive_view
+from pyknora.knowledge.documents.models import DocumentVersion
 from pyknora.knowledge.documents.repository import InMemoryDocumentRepository
 from pyknora.knowledge.documents.service import (
     SourceArchiveNotFoundError,
     SourceArchiveService,
+    VersionNotFoundError,
 )
 
 
@@ -99,6 +101,42 @@ def test_to_view_mapping_shapes_match_contract():
     # 字段形状对齐契约 SourceArchiveView 的必填字段
     for f in ("workspace_id", "kb_id", "document_id", "version_id", "source_archive_id", "storage_key", "filename"):
         assert hasattr(view, f)
+
+
+def test_validate_version_enabled_accepts_existing_version():
+    repo = InMemoryDocumentRepository()
+    repo.add_version(
+        DocumentVersion(
+            workspace_id="w1",
+            kb_id="k1",
+            document_id="d1",
+            version_id="v1",
+            version_no=1,
+        )
+    )
+    service = SourceArchiveService(repo, doc_repo=repo, validate_version=True)
+    archive = service.register("w1", "k1", "d1", "v1", "sa1", "k1", "a.txt", "text/plain", 100, "h1")
+    assert archive.version_id == "v1"
+
+
+def test_validate_version_enabled_rejects_missing_version():
+    repo = InMemoryDocumentRepository()
+    service = SourceArchiveService(repo, doc_repo=repo, validate_version=True)
+    try:
+        service.register("w1", "k1", "d1", "v_missing", "sa1", "k1", "a.txt", "text/plain", 100, "h1")
+        raise AssertionError("expected VersionNotFoundError")
+    except VersionNotFoundError:
+        pass
+
+
+def test_validate_version_requires_doc_repo():
+    repo = InMemoryDocumentRepository()
+    service = SourceArchiveService(repo, validate_version=True)  # 未注入 doc_repo
+    try:
+        service.register("w1", "k1", "d1", "v1", "sa1", "k1", "a.txt", "text/plain", 100, "h1")
+        raise AssertionError("expected RuntimeError")
+    except RuntimeError:
+        pass
 
 
 if __name__ == "__main__":

@@ -59,6 +59,7 @@
 
 > 1. **LF/CRLF 换行警告**：提交时提示 `test_document_lifecycle.py` 的 LF 将被替换为 CRLF。属仓库底座问题（`.gitattributes` 未统一换行，规范 §12 要求统一 LF），应由底座（A-01/D-01）统一修复。**当前不阻塞、不改动、不卡点**，底座统一修复后消除换行噪音。
 > 2. **api 穿透私有属性**：`DocumentApi` 内部通过 `self._service._repo` 访问私有属性获取版本列表，属临时便捷写法。**后续接入真实 DB、或 S-B 整体评审前**，在 `service` 增加公开查询方法（如 `list_versions(...)`），api 改调用 service 公开接口，不再穿透私有属性。
+> 3. **来源归档版本校验**（S-B3 补充）：`SourceArchiveService` 已支持可选注入 `DocumentRepository` + `validate_version` 开关。默认关闭（避免 API 链路跨模块强依赖）；自测开启校验 version_id 合法性。**后续接入 DB 后由 `document_versions` 外键约束兜底**，业务层不强校验。
 
 ## 5. 单元测试
 

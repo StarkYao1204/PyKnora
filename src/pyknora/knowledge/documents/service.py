@@ -154,12 +154,24 @@ class DocumentService:
 class SourceArchiveService:
     """来源归档服务（S-B3）。
 
-    每条归档强绑定一个 version_id；登记时校验版本存在，避免孤儿归档。
-    本服务独立于 DocumentService，仅依赖 SourceArchiveRepository。
+    每条归档强绑定一个 version_id。
+
+    版本存在性校验为**可选**：
+    - 默认关闭（`validate_version=False`、不注入 `doc_repo`），避免对外 API 链路
+      与 DocumentRepository 产生跨模块强依赖；
+    - 自测场景可开启开关并注入 `DocumentRepository`，用假数据验证 version_id 合法性；
+    - 后续接入 DB 后由数据库外键约束兜底，业务层无需强校验。
     """
 
-    def __init__(self, repo: SourceArchiveRepository) -> None:
+    def __init__(
+        self,
+        repo: SourceArchiveRepository,
+        doc_repo: Optional[DocumentRepository] = None,
+        validate_version: bool = False,
+    ) -> None:
         self._repo = repo
+        self._doc_repo = doc_repo
+        self._validate_version = validate_version
 
     def register(
         self,
@@ -177,7 +189,16 @@ class SourceArchiveService:
         """登记一条来源归档，返回归档记录。
 
         按 version_id upsert：同一版本重复登记会覆盖（保持「每版一条」）。
+        开启 validate_version 且注入 doc_repo 时，先校验 version_id 存在，否则抛错。
         """
+        if self._validate_version:
+            if self._doc_repo is None:
+                raise RuntimeError(
+                    "validate_version 开启时必须注入 DocumentRepository（doc_repo）"
+                )
+            if self._doc_repo.get_version(document_id, version_id) is None:
+                raise VersionNotFoundError(version_id)
+
         archive = SourceArchive(
             workspace_id=workspace_id,
             kb_id=kb_id,

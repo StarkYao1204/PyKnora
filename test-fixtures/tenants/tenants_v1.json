@@ -1,0 +1,137 @@
+{
+  "dataset_version": "v1",
+  "description": "Synthetic dual-tenant three-role test dataset (strictly non-production).",
+  "workspaces": [
+    {
+      "key": "tenant_a",
+      "workspace_id": "10000000-0000-4000-8000-000000000001",
+      "name": "Tenant-A-Engineering"
+    },
+    {
+      "key": "tenant_b",
+      "workspace_id": "20000000-0000-4000-8000-000000000001",
+      "name": "Tenant-B-Finance"
+    }
+  ],
+  "users": [
+    {
+      "key": "alice_cross_role",
+      "user_id": "10000000-0000-4000-8000-000000000101",
+      "username": "alice.admin.a",
+      "display_name": "Alice (ADM in A, USE in B)",
+      "test_password": "TestPassword!Alice01"
+    },
+    {
+      "key": "bob_contributor_a",
+      "user_id": "10000000-0000-4000-8000-000000000102",
+      "username": "bob.contrib.a",
+      "display_name": "Bob (CON in A)",
+      "test_password": "TestPassword!Bob02"
+    },
+    {
+      "key": "carol_user_a",
+      "user_id": "10000000-0000-4000-8000-000000000103",
+      "username": "carol.use.a",
+      "display_name": "Carol (USE in A)",
+      "test_password": "TestPassword!Carol03"
+    },
+    {
+      "key": "dave_revoked_a",
+      "user_id": "10000000-0000-4000-8000-000000000104",
+      "username": "dave.revoked.a",
+      "display_name": "Dave (Revoked Grant Sample in A)",
+      "test_password": "TestPassword!Dave04"
+    },
+    {
+      "key": "eve_admin_b",
+      "user_id": "20000000-0000-4000-8000-000000000105",
+      "username": "eve.admin.b",
+      "display_name": "Eve (ADM in B)",
+      "test_password": "TestPassword!Eve05"
+    }
+  ],
+  "memberships": [
+    {
+      "workspace_id": "10000000-0000-4000-8000-000000000001",
+      "user_id": "10000000-0000-4000-8000-000000000101",
+      "role": "WORKSPACE_ADMIN",
+      "can_create_kb": true
+    },
+    {
+      "workspace_id": "20000000-0000-4000-8000-000000000001",
+      "user_id": "10000000-0000-4000-8000-000000000101",
+      "role": "KNOWLEDGE_USER",
+      "can_create_kb": false
+    },
+    {
+      "workspace_id": "10000000-0000-4000-8000-000000000001",
+      "user_id": "10000000-0000-4000-8000-000000000102",
+      "role": "CONTRIBUTOR",
+      "can_create_kb": true
+    },
+    {
+      "workspace_id": "10000000-0000-4000-8000-000000000001",
+      "user_id": "10000000-0000-4000-8000-000000000103",
+      "role": "KNOWLEDGE_USER",
+      "can_create_kb": false
+    },
+    {
+      "workspace_id": "10000000-0000-4000-8000-000000000001",
+      "user_id": "10000000-0000-4000-8000-000000000104",
+      "role": "KNOWLEDGE_USER",
+      "can_create_kb": false
+    },
+    {
+      "workspace_id": "20000000-0000-4000-8000-000000000001",
+      "user_id": "20000000-0000-4000-8000-000000000105",
+      "role": "WORKSPACE_ADMIN",
+      "can_create_kb": true
+    }
+  ],
+  "initial_kbs": [
+    {
+      "key": "kb_a_policies",
+      "kb_id": "10000000-0000-4000-8000-000000000020",
+      "workspace_id": "10000000-0000-4000-8000-000000000001",
+      "name": "Shared-Policy-KB",
+      "description": "Tenant A policy knowledge base (same name as Tenant B KB to test tenant scoping)."
+    },
+    {
+      "key": "kb_b_policies",
+      "kb_id": "20000000-0000-4000-8000-000000000020",
+      "workspace_id": "20000000-0000-4000-8000-000000000001",
+      "name": "Shared-Policy-KB",
+      "description": "Tenant B policy knowledge base (isolated from Tenant A)."
+    }
+  ],
+  "kb_grants": [
+    {
+      "workspace_id": "10000000-0000-4000-8000-000000000001",
+      "kb_id": "10000000-0000-4000-8000-000000000020",
+      "user_id": "10000000-0000-4000-8000-000000000102",
+      "level": "WRITE",
+      "revoked": false
+    },
+    {
+      "workspace_id": "10000000-0000-4000-8000-000000000001",
+      "kb_id": "10000000-0000-4000-8000-000000000020",
+      "user_id": "10000000-0000-4000-8000-000000000103",
+      "level": "READ",
+      "revoked": false
+    },
+    {
+      "workspace_id": "10000000-0000-4000-8000-000000000001",
+      "kb_id": "10000000-0000-4000-8000-000000000020",
+      "user_id": "10000000-0000-4000-8000-000000000104",
+      "level": "READ",
+      "revoked": true
+    },
+    {
+      "workspace_id": "20000000-0000-4000-8000-000000000001",
+      "kb_id": "20000000-0000-4000-8000-000000000020",
+      "user_id": "10000000-0000-4000-8000-000000000101",
+      "level": "READ",
+      "revoked": false
+    }
+  ]
+}

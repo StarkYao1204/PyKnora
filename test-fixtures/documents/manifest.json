@@ -1,0 +1,55 @@
+{
+  "manifest_version": "v1",
+  "fixtures": [
+    {
+      "fixture_id": "txt_reimbursement_v1",
+      "relative_path": "reimbursement_policy_v1.txt",
+      "media_type": "text/plain; charset=utf-8",
+      "sha256": "49fe130482803c593cc176a89218cccec83ada95d577abe1776e7ccb4fbff69c",
+      "size_bytes": 532,
+      "expected_outcome": "READY",
+      "license_note": "Synthetic sanitized test fixture (v1); replaceable by user-provided doc.",
+      "source_url": null
+    },
+    {
+      "fixture_id": "txt_reimbursement_v2",
+      "relative_path": "reimbursement_policy_v2.txt",
+      "media_type": "text/plain; charset=utf-8",
+      "sha256": "b4eca8ff1c421140a14ae6ecf7b8ce353970518dc50960aecd23d738213f6284",
+      "size_bytes": 580,
+      "expected_outcome": "READY",
+      "license_note": "Synthetic sanitized test fixture (v2 overwrite sample).",
+      "source_url": null
+    },
+    {
+      "fixture_id": "md_tech_manual_v1",
+      "relative_path": "tech_manual_v1.md",
+      "media_type": "text/markdown; charset=utf-8",
+      "sha256": "08954491f3fb5ec5f6a5b677f1e92a37855b7db50ffd7755435ea31cfd40aeb4",
+      "size_bytes": 540,
+      "expected_outcome": "READY",
+      "license_note": "Synthetic sanitized Markdown fixture (v1).",
+      "source_url": null
+    },
+    {
+      "fixture_id": "txt_empty_boundary",
+      "relative_path": "empty.txt",
+      "media_type": "text/plain; charset=utf-8",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0,
+      "expected_outcome": "REJECT_EMPTY",
+      "license_note": "Zero-byte negative boundary fixture.",
+      "source_url": null
+    },
+    {
+      "fixture_id": "txt_invalid_utf8",
+      "relative_path": "invalid_utf8.txt",
+      "media_type": "text/plain; charset=utf-8",
+      "sha256": "e2225321d400a74994c81390e9fd35d95df5a049a1acb13ce76e8d97a0ac9d61",
+      "size_bytes": 25,
+      "expected_outcome": "REJECT_INVALID_ENCODING",
+      "license_note": "Invalid UTF-8 byte sequence negative boundary fixture.",
+      "source_url": null
+    }
+  ]
+}

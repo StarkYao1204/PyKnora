@@ -33,7 +33,9 @@ async def test_add_member_and_list(tenancy, seed, create_user) -> None:
     adm, _, _, ws_id, _ = await seed()
     new_uid = await create_user("new")
     ctx = _ctx(adm, ws_id, Role.WORKSPACE_ADMIN)
-    member = await tenancy.add_member(ctx, MemberInput(user_id=new_uid, role=Role.CONTRIBUTOR))
+    member = await tenancy.add_member(
+        ctx, MemberInput(user_id=new_uid, role=Role.CONTRIBUTOR)
+    )
     assert member.user.user_id == new_uid
     assert member.role == Role.CONTRIBUTOR
 
@@ -46,7 +48,8 @@ async def test_add_member_requires_admin(tenancy, seed, create_user) -> None:
     new_uid = await create_user("new")
     with pytest.raises(DomainError):
         await tenancy.add_member(
-            _ctx(con, ws_id, Role.CONTRIBUTOR), MemberInput(user_id=new_uid, role=Role.CONTRIBUTOR)
+            _ctx(con, ws_id, Role.CONTRIBUTOR),
+            MemberInput(user_id=new_uid, role=Role.CONTRIBUTOR),
         )
 
 
@@ -54,7 +57,8 @@ async def test_add_existing_member_conflict(tenancy, seed) -> None:
     adm, con, _, ws_id, _ = await seed()
     with pytest.raises(DomainError) as exc:
         await tenancy.add_member(
-            _ctx(adm, ws_id, Role.WORKSPACE_ADMIN), MemberInput(user_id=con, role=Role.CONTRIBUTOR)
+            _ctx(adm, ws_id, Role.WORKSPACE_ADMIN),
+            MemberInput(user_id=con, role=Role.CONTRIBUTOR),
         )
     assert exc.value.code == "INVALID_STATE"
 

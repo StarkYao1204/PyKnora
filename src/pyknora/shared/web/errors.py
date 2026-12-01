@@ -24,7 +24,9 @@ def not_found(message: str = "资源不存在。") -> DomainError:
     return DomainError("NOT_FOUND", message)
 
 
-def conflict(code: str, message: str, *, details: dict[str, Any] | None = None) -> DomainError:
+def conflict(
+    code: str, message: str, *, details: dict[str, Any] | None = None
+) -> DomainError:
     """409 类错误（KB_NAME_CONFLICT / IDEMPOTENCY_CONFLICT / INVALID_STATE 等）。"""
     return DomainError(code, message, details=details)
 

@@ -43,7 +43,9 @@ def session_is_active(auth_session: AuthSession, now: datetime) -> bool:
 
 
 class UserRepository:
-    async def get_by_username(self, session: AsyncSession, username: str) -> User | None:
+    async def get_by_username(
+        self, session: AsyncSession, username: str
+    ) -> User | None:
         result = await session.execute(
             select(User).where(User.username == normalize_username(username))
         )
@@ -59,13 +61,17 @@ class UserRepository:
 
 
 class AuthSessionRepository:
-    async def get_by_token_hash(self, session: AsyncSession, token_hash: str) -> AuthSession | None:
+    async def get_by_token_hash(
+        self, session: AsyncSession, token_hash: str
+    ) -> AuthSession | None:
         result = await session.execute(
             select(AuthSession).where(AuthSession.token_hash == token_hash)
         )
         return result.scalar_one_or_none()
 
-    async def add(self, session: AsyncSession, auth_session: AuthSession) -> AuthSession:
+    async def add(
+        self, session: AsyncSession, auth_session: AuthSession
+    ) -> AuthSession:
         session.add(auth_session)
         await session.flush()
         return auth_session

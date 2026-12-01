@@ -24,7 +24,9 @@ def make_session_factory(engine: AsyncEngine) -> sessionmaker[AsyncSession]:
 
 
 @asynccontextmanager
-async def session_scope(factory: sessionmaker[AsyncSession]) -> AsyncIterator[AsyncSession]:
+async def session_scope(
+    factory: sessionmaker[AsyncSession],
+) -> AsyncIterator[AsyncSession]:
     session = factory()
     try:
         yield session

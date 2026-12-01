@@ -56,7 +56,9 @@ async def test_get_user_requires_session(identity) -> None:
 
 async def test_login_without_csrf_rejected(client, create_user) -> None:
     await create_user()
-    resp = await client.post("/api/v1/auth/login", json={"username": "alice", "password": "secret"})
+    resp = await client.post(
+        "/api/v1/auth/login", json={"username": "alice", "password": "secret"}
+    )
     assert resp.status_code == 403
     assert resp.json()["error"]["code"] == "CSRF_INVALID"
 

@@ -78,7 +78,9 @@ ERROR_DETAILS_WHITELIST: dict[str, frozenset[str]] = {
 }
 
 
-def filter_error_details(code: str, details: dict[str, Any] | None) -> dict[str, Any] | None:
+def filter_error_details(
+    code: str, details: dict[str, Any] | None
+) -> dict[str, Any] | None:
     """按错误码白名单裁剪 details，防止内部字段泄露到响应。"""
     if not details:
         return None

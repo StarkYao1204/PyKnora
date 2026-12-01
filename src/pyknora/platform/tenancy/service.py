@@ -37,7 +37,9 @@ from pyknora.shared.web.errors import conflict, forbidden, not_found
 
 
 def _user_view(user) -> UserView:
-    return UserView(user_id=user.user_id, username=user.username, display_name=user.display_name)
+    return UserView(
+        user_id=user.user_id, username=user.username, display_name=user.display_name
+    )
 
 
 def _effective_can_create_kb(role: Role, flag: bool) -> bool:
@@ -102,7 +104,9 @@ class TenancyService:
                 workspace_id=ws.workspace_id,
                 name=ws.name,
                 role=Role(member.role),
-                can_create_kb=_effective_can_create_kb(Role(member.role), member.can_create_kb),
+                can_create_kb=_effective_can_create_kb(
+                    Role(member.role), member.can_create_kb
+                ),
             )
             for member, ws in rows
         ]
@@ -120,7 +124,9 @@ class TenancyService:
             workspace_id=ws.workspace_id,
             name=ws.name,
             role=Role(member.role),
-            can_create_kb=_effective_can_create_kb(Role(member.role), member.can_create_kb),
+            can_create_kb=_effective_can_create_kb(
+                Role(member.role), member.can_create_kb
+            ),
         )
 
     async def list_members(
@@ -165,7 +171,9 @@ class TenancyService:
             if patch.role is not None and patch.role != Role(member.role):
                 await self._guard_last_admin(session, ctx.workspace_id, member)
                 member.role = patch.role.value
-                member.can_create_kb = _effective_can_create_kb(patch.role, member.can_create_kb)
+                member.can_create_kb = _effective_can_create_kb(
+                    patch.role, member.can_create_kb
+                )
             if patch.can_create_kb is not None:
                 member.can_create_kb = _effective_can_create_kb(
                     Role(member.role), patch.can_create_kb
@@ -211,7 +219,11 @@ class TenancyService:
         return Page(items=items, next_cursor=next_cursor)
 
     async def put_grant(
-        self, ctx: AuthContext, kb_id: uuid.UUID, user_id: uuid.UUID, input: KbGrantInput
+        self,
+        ctx: AuthContext,
+        kb_id: uuid.UUID,
+        user_id: uuid.UUID,
+        input: KbGrantInput,
     ) -> KbGrantView:
         self._require_admin(ctx)
         await self._assert_kb_in_scope(ctx.workspace_id, kb_id)
@@ -232,10 +244,15 @@ class TenancyService:
                 grant.level = input.level.value
                 await session.flush()
         return KbGrantView(
-            workspace_id=ctx.workspace_id, kb_id=kb_id, user_id=user_id, level=input.level
+            workspace_id=ctx.workspace_id,
+            kb_id=kb_id,
+            user_id=user_id,
+            level=input.level,
         )
 
-    async def delete_grant(self, ctx: AuthContext, kb_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    async def delete_grant(
+        self, ctx: AuthContext, kb_id: uuid.UUID, user_id: uuid.UUID
+    ) -> None:
         self._require_admin(ctx)
         async with self._tx() as session:
             grant = await self._grants.get(session, ctx.workspace_id, kb_id, user_id)
@@ -243,7 +260,9 @@ class TenancyService:
                 raise not_found()
             await self._grants.delete(session, grant)
 
-    async def _assert_kb_in_scope(self, workspace_id: uuid.UUID, kb_id: uuid.UUID) -> None:
+    async def _assert_kb_in_scope(
+        self, workspace_id: uuid.UUID, kb_id: uuid.UUID
+    ) -> None:
         # 未接入 KnowledgeScopePort 时信任传入 kb_id；B 就绪后注入真实端口校验库归属。
         if self._kb_scope is None:
             return

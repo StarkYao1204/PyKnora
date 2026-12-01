@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from pyknora.shared.web.pagination import MAX_LIMIT, decode_cursor, encode_cursor, page_request
+from pyknora.shared.web.pagination import (
+    MAX_LIMIT,
+    decode_cursor,
+    encode_cursor,
+    page_request,
+)
 
 
 def test_cursor_roundtrip() -> None:

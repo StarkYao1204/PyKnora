@@ -22,13 +22,18 @@ async def _seed(session_factory, *, role: str, level: str | None = None):
     async with session_factory() as session:
         session.add(
             User(
-                user_id=user_id, username=f"u{user_id.hex[:8]}", display_name="U", password_hash="x"
+                user_id=user_id,
+                username=f"u{user_id.hex[:8]}",
+                display_name="U",
+                password_hash="x",
             )
         )
         session.add(Workspace(workspace_id=ws_id, name="ws"))
         session.add(WorkspaceMember(workspace_id=ws_id, user_id=user_id, role=role))
         if level is not None:
-            session.add(KbAccess(workspace_id=ws_id, kb_id=kb_id, user_id=user_id, level=level))
+            session.add(
+                KbAccess(workspace_id=ws_id, kb_id=kb_id, user_id=user_id, level=level)
+            )
         await session.commit()
     return user_id, ws_id, kb_id
 
@@ -95,7 +100,9 @@ async def test_admin_require_kbs_any_kb(session_factory, authz) -> None:
 
 
 async def test_contributor_require_kbs_by_grant(session_factory, authz) -> None:
-    user_id, ws_id, kb_id = await _seed(session_factory, role="CONTRIBUTOR", level="WRITE")
+    user_id, ws_id, kb_id = await _seed(
+        session_factory, role="CONTRIBUTOR", level="WRITE"
+    )
     ctx = _ctx(user_id, ws_id, Role.CONTRIBUTOR)
     scope = await authz.require_kbs(ctx, [kb_id], GrantLevel.WRITE)
     assert scope.kb_ids == [kb_id]
@@ -106,11 +113,15 @@ async def test_contributor_require_kbs_by_grant(session_factory, authz) -> None:
 async def test_contributor_without_grant_forbidden(session_factory, authz) -> None:
     user_id, ws_id, kb_id = await _seed(session_factory, role="CONTRIBUTOR")
     with pytest.raises(DomainError):
-        await authz.require_kbs(_ctx(user_id, ws_id, Role.CONTRIBUTOR), [kb_id], GrantLevel.READ)
+        await authz.require_kbs(
+            _ctx(user_id, ws_id, Role.CONTRIBUTOR), [kb_id], GrantLevel.READ
+        )
 
 
 async def test_use_capped_to_read(session_factory, authz) -> None:
-    user_id, ws_id, kb_id = await _seed(session_factory, role="KNOWLEDGE_USER", level="WRITE")
+    user_id, ws_id, kb_id = await _seed(
+        session_factory, role="KNOWLEDGE_USER", level="WRITE"
+    )
     ctx = _ctx(user_id, ws_id, Role.KNOWLEDGE_USER)
     await authz.require_kbs(ctx, [kb_id], GrantLevel.READ)
     with pytest.raises(DomainError):

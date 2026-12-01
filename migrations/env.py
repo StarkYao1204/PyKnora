@@ -10,14 +10,13 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
-from pyknora.settings import get_settings
-from pyknora.shared.db.base import Base
-
 # 导入各域 models，把表注册进 Base.metadata（供 autogenerate 对比）。
 from pyknora.platform.identity import models as identity_models  # noqa: F401
 from pyknora.platform.model_config import models as model_config_models  # noqa: F401
 from pyknora.platform.runtime_control import models as runtime_control_models  # noqa: F401
 from pyknora.platform.tenancy import models as tenancy_models  # noqa: F401
+from pyknora.settings import get_settings
+from pyknora.shared.db.base import Base
 
 config = context.config
 if config.config_file_name is not None:

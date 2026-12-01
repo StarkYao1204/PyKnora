@@ -83,7 +83,9 @@ class AuthzAdapter:
             workspace = await session.get(Workspace, workspace_id)
             if workspace is None or workspace.deleted_at is not None:
                 raise forbidden()
-            member = await session.get(WorkspaceMember, (workspace_id, principal.user_id))
+            member = await session.get(
+                WorkspaceMember, (workspace_id, principal.user_id)
+            )
             if member is None:
                 raise forbidden()
             return AuthContext(
@@ -135,7 +137,9 @@ class AuthzAdapter:
         for kb_id in kb_ids:
             grant = None
             if ctx.role != Role.WORKSPACE_ADMIN:
-                grant = await session.get(KbAccess, (ctx.workspace_id, kb_id, ctx.actor_id))
+                grant = await session.get(
+                    KbAccess, (ctx.workspace_id, kb_id, ctx.actor_id)
+                )
             effective = _effective_level(ctx.role, grant)
             if effective is None or not _satisfies(effective, action):
                 raise forbidden()

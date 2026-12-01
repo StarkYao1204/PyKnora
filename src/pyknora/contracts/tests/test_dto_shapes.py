@@ -17,7 +17,10 @@ from pyknora.contracts.model_config import ModelRuntime
 def test_api_response_shape() -> None:
     rid = uuid.uuid4()
     response = ApiResponse[dict](data={"ok": True}, request_id=rid)
-    assert response.model_dump(mode="json") == {"data": {"ok": True}, "request_id": str(rid)}
+    assert response.model_dump(mode="json") == {
+        "data": {"ok": True},
+        "request_id": str(rid),
+    }
 
 
 def test_api_response_rejects_non_uuid_request_id() -> None:
@@ -37,7 +40,9 @@ def test_api_error_requires_code_and_message() -> None:
 
 
 def test_failure_view_allows_page_no() -> None:
-    failure = FailureView(code="REVIEW_REJECTED", message="低质", retryable=False, page_no=7)
+    failure = FailureView(
+        code="REVIEW_REJECTED", message="低质", retryable=False, page_no=7
+    )
     assert failure.page_no == 7
 
 
@@ -59,14 +64,20 @@ def test_model_runtime_never_exposes_api_key() -> None:
 
 def test_error_envelope_rejects_non_uuid_request_id() -> None:
     with pytest.raises(ValidationError):
-        ErrorEnvelope(error=ApiError(code="X", message="x", retryable=False), request_id="rid-1")
+        ErrorEnvelope(
+            error=ApiError(code="X", message="x", retryable=False), request_id="rid-1"
+        )
 
 
 def test_error_details_whitelist_drops_unlisted_fields() -> None:
     exc = DomainError(
         "CONFIRMATION_REQUIRED",
         "需要确认",
-        details={"confirmation_token": "tok", "expires_at": "t", "internal_secret": "漏"},
+        details={
+            "confirmation_token": "tok",
+            "expires_at": "t",
+            "internal_secret": "漏",
+        },
     )
     assert exc.details == {"confirmation_token": "tok", "expires_at": "t"}
 

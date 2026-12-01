@@ -69,7 +69,9 @@ async def list_members(
     return ApiResponse(data=result, request_id=request_id_of(request))
 
 
-@router.post("/{workspace_id}/members", response_model=ApiResponse[MemberView], status_code=201)
+@router.post(
+    "/{workspace_id}/members", response_model=ApiResponse[MemberView], status_code=201
+)
 async def add_member(
     request: Request,
     body: MemberInput,
@@ -81,7 +83,9 @@ async def add_member(
     return ApiResponse(data=result, request_id=request_id_of(request))
 
 
-@router.patch("/{workspace_id}/members/{user_id}", response_model=ApiResponse[MemberView])
+@router.patch(
+    "/{workspace_id}/members/{user_id}", response_model=ApiResponse[MemberView]
+)
 async def patch_member(
     request: Request,
     user_id: uuid.UUID,

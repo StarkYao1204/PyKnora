@@ -12,7 +12,14 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from pyknora.app.dependencies import get_identity, get_settings, require_csrf
 from pyknora.app.request_context import request_id_of
-from pyknora.contracts.common import Ack, ApiResponse, CsrfView, LoginInput, SessionView, UserView
+from pyknora.contracts.common import (
+    Ack,
+    ApiResponse,
+    CsrfView,
+    LoginInput,
+    SessionView,
+    UserView,
+)
 from pyknora.platform.identity.service import IdentityService
 from pyknora.settings import Settings
 from pyknora.shared.security.csrf import generate_csrf_token
@@ -44,7 +51,9 @@ def _set_csrf_cookie(response: Response, settings: Settings, token: str) -> None
 
 
 def _clear_cookies(response: Response, settings: Settings) -> None:
-    response.delete_cookie(settings.session_cookie_name, path=settings.session_cookie_path)
+    response.delete_cookie(
+        settings.session_cookie_name, path=settings.session_cookie_path
+    )
     response.delete_cookie(settings.csrf_cookie_name, path=settings.session_cookie_path)
 
 
@@ -56,7 +65,9 @@ async def get_csrf(
 ) -> ApiResponse[CsrfView]:
     token = generate_csrf_token()
     _set_csrf_cookie(response, settings, token)
-    return ApiResponse(data=CsrfView(csrf_token=token), request_id=request_id_of(request))
+    return ApiResponse(
+        data=CsrfView(csrf_token=token), request_id=request_id_of(request)
+    )
 
 
 @router.post("/login", response_model=ApiResponse[SessionView])
@@ -73,7 +84,9 @@ async def login(
     _set_session_cookie(response, settings, result.session_token)
     _set_csrf_cookie(response, settings, csrf_token)
     return ApiResponse(
-        data=SessionView(user=result.user, expires_at=result.expires_at, csrf_token=csrf_token),
+        data=SessionView(
+            user=result.user, expires_at=result.expires_at, csrf_token=csrf_token
+        ),
         request_id=request_id_of(request),
     )
 

@@ -33,7 +33,9 @@ async def test_start_creates_running_run(run_port) -> None:
 async def test_finish_transitions_to_terminal(run_port) -> None:
     ctx = _ctx()
     started = await run_port.start(RunStartSpec(context=ctx, kind=RunKind.INGEST))
-    finished = await run_port.finish(ctx, started.run_id, RunOutcome(status=RunStatus.COMPLETED))
+    finished = await run_port.finish(
+        ctx, started.run_id, RunOutcome(status=RunStatus.COMPLETED)
+    )
     assert finished.status == RunStatus.COMPLETED
     assert finished.finished_at is not None
 
@@ -51,7 +53,9 @@ async def test_finish_cross_workspace_rejected(run_port) -> None:
     started = await run_port.start(RunStartSpec(context=ctx, kind=RunKind.INGEST))
     other_ctx = _ctx()  # 不同 workspace_id
     with pytest.raises(DomainError):
-        await run_port.finish(other_ctx, started.run_id, RunOutcome(status=RunStatus.COMPLETED))
+        await run_port.finish(
+            other_ctx, started.run_id, RunOutcome(status=RunStatus.COMPLETED)
+        )
 
 
 async def test_cancel_requested_records_intent(run_port) -> None:

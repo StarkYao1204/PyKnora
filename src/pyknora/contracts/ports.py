@@ -10,9 +10,18 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Sequence
 from typing import Protocol, runtime_checkable
 
-from pyknora.contracts.auth import AuthContext, AuthorizedScope, AuthPrincipal, KbGrantView
+from pyknora.contracts.auth import (
+    AuthContext,
+    AuthorizedScope,
+    AuthPrincipal,
+    KbGrantView,
+)
 from pyknora.contracts.enums import GrantLevel, ModelType
-from pyknora.contracts.model_config import EmbeddingMigrationPlan, ModelRuntime, ProbeResult
+from pyknora.contracts.model_config import (
+    EmbeddingMigrationPlan,
+    ModelRuntime,
+    ProbeResult,
+)
 from pyknora.contracts.runtime import AuditEventInput, RunOutcome, RunStartSpec, RunView
 
 
@@ -60,7 +69,9 @@ class ModelConfigPort(Protocol):
 
 @runtime_checkable
 class RunPort(Protocol):
-    def start(self, spec: RunStartSpec, tx: object | None = None) -> Awaitable[RunView]: ...
+    def start(
+        self, spec: RunStartSpec, tx: object | None = None
+    ) -> Awaitable[RunView]: ...
 
     def finish(
         self,
@@ -70,9 +81,13 @@ class RunPort(Protocol):
         tx: object | None = None,
     ) -> Awaitable[RunView]: ...
 
-    def cancel_requested(self, ctx: AuthContext, run_id: uuid.UUID) -> Awaitable[bool]: ...
+    def cancel_requested(
+        self, ctx: AuthContext, run_id: uuid.UUID
+    ) -> Awaitable[bool]: ...
 
-    def audit(self, event: AuditEventInput, tx: object | None = None) -> Awaitable[None]: ...
+    def audit(
+        self, event: AuditEventInput, tx: object | None = None
+    ) -> Awaitable[None]: ...
 
 
 @runtime_checkable
@@ -85,7 +100,10 @@ class ChatScopePort(Protocol):
 @runtime_checkable
 class KnowledgeScopePort(Protocol):
     def find_active_kbs(
-        self, workspace_id: uuid.UUID, kb_ids: Sequence[uuid.UUID], tx: object | None = None
+        self,
+        workspace_id: uuid.UUID,
+        kb_ids: Sequence[uuid.UUID],
+        tx: object | None = None,
     ) -> Awaitable[list[uuid.UUID]]: ...
 
 
@@ -95,7 +113,9 @@ class ContentReader(Protocol):
         self, scope: AuthorizedScope, tx: object | None = None
     ) -> Awaitable[object]: ...
 
-    def get_excerpt(self, ctx: AuthContext, source_ref: object) -> Awaitable[object]: ...
+    def get_excerpt(
+        self, ctx: AuthContext, source_ref: object
+    ) -> Awaitable[object]: ...
 
 
 @runtime_checkable
@@ -147,7 +167,9 @@ class RetrievalPort(Protocol):
 
 @runtime_checkable
 class PageQualityPort(Protocol):
-    def review_ocr(self, page: object, candidate: object, policy: object) -> Awaitable[object]: ...
+    def review_ocr(
+        self, page: object, candidate: object, policy: object
+    ) -> Awaitable[object]: ...
 
     def review_vision(
         self, page: object, candidate: object, policy: object
@@ -156,4 +178,6 @@ class PageQualityPort(Protocol):
 
 @runtime_checkable
 class VisionPort(Protocol):
-    def recognize(self, ctx: AuthContext, page: object, budget: object) -> Awaitable[object]: ...
+    def recognize(
+        self, ctx: AuthContext, page: object, budget: object
+    ) -> Awaitable[object]: ...

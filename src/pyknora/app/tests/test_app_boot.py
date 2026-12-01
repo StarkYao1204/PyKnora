@@ -42,7 +42,9 @@ def test_live_returns_ok(test_settings: Settings) -> None:
 def test_live_regenerates_invalid_request_id(test_settings: Settings) -> None:
     app = create_app(test_settings)
     with TestClient(app) as client:
-        response = client.get("/api/v1/health/live", headers={"X-Request-ID": "nginx-id"})
+        response = client.get(
+            "/api/v1/health/live", headers={"X-Request-ID": "nginx-id"}
+        )
     rid = response.headers["X-Request-ID"]
     assert rid != "nginx-id"
     assert uuid.UUID(rid)

@@ -30,7 +30,9 @@ from pyknora.contracts.model_config import (
 from pyknora.platform.model_config.service import ModelConfigService
 from pyknora.shared.web.pagination import PageRequest
 
-router = APIRouter(prefix="/workspaces/{workspace_id}/model-configs", tags=["model-configs"])
+router = APIRouter(
+    prefix="/workspaces/{workspace_id}/model-configs", tags=["model-configs"]
+)
 
 
 @router.get("", response_model=ApiResponse[ModelConfigSlotsView])
@@ -55,7 +57,11 @@ async def list_versions(
     return ApiResponse(data=result, request_id=request_id_of(request))
 
 
-@router.post("/{model_type}/versions", response_model=ApiResponse[ModelConfigView], status_code=201)
+@router.post(
+    "/{model_type}/versions",
+    response_model=ApiResponse[ModelConfigView],
+    status_code=201,
+)
 async def create_version(
     request: Request,
     model_type: ModelType,
@@ -83,7 +89,9 @@ async def get_version(
     return ApiResponse(data=result, request_id=request_id_of(request))
 
 
-@router.delete("/{model_type}/versions/{model_config_id}", response_model=ApiResponse[Ack])
+@router.delete(
+    "/{model_type}/versions/{model_config_id}", response_model=ApiResponse[Ack]
+)
 async def delete_version(
     request: Request,
     model_type: ModelType,

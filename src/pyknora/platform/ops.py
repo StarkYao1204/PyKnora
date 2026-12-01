@@ -36,7 +36,9 @@ async def create_user(username: str, password: str, display_name: str | None) ->
     username = normalize_username(username)
     try:
         async with factory() as session:
-            existing = await session.execute(select(User).where(User.username == username))
+            existing = await session.execute(
+                select(User).where(User.username == username)
+            )
             if existing.scalar_one_or_none() is not None:
                 print(f"用户 {username} 已存在，跳过。")
                 return
@@ -61,10 +63,15 @@ async def create_workspace(name: str, admin_username: str) -> int:
     try:
         async with factory() as session:
             admin = (
-                await session.execute(select(User).where(User.username == admin_username))
+                await session.execute(
+                    select(User).where(User.username == admin_username)
+                )
             ).scalar_one_or_none()
             if admin is None:
-                print(f"管理员账号 {admin_username} 不存在，请先 create-user。", file=sys.stderr)
+                print(
+                    f"管理员账号 {admin_username} 不存在，请先 create-user。",
+                    file=sys.stderr,
+                )
                 return 1
             workspace = Workspace(workspace_id=uuid.uuid4(), name=name)
             session.add(workspace)
@@ -88,9 +95,13 @@ async def create_workspace(name: str, admin_username: str) -> int:
 
 async def _snapshot(session: AsyncSession) -> dict[str, Any]:
     """查询 A 域运行/审计计数（runs / audit_events）。"""
-    runs_total = (await session.execute(select(func.count()).select_from(Run))).scalar_one()
+    runs_total = (
+        await session.execute(select(func.count()).select_from(Run))
+    ).scalar_one()
     run_by_status = dict(
-        (await session.execute(select(Run.status, func.count()).group_by(Run.status))).all()
+        (
+            await session.execute(select(Run.status, func.count()).group_by(Run.status))
+        ).all()
     )
     run_by_kind = dict(
         (await session.execute(select(Run.kind, func.count()).group_by(Run.kind))).all()
@@ -113,7 +124,11 @@ async def _snapshot(session: AsyncSession) -> dict[str, Any]:
         ).all()
     )
     return {
-        "runs": {"total": runs_total, "by_status": run_by_status, "by_kind": run_by_kind},
+        "runs": {
+            "total": runs_total,
+            "by_status": run_by_status,
+            "by_kind": run_by_kind,
+        },
         "audit_events": {
             "total": audits_total,
             "by_action": audit_by_action,
@@ -143,7 +158,9 @@ async def evidence(run_id: str, out_dir: str) -> int:
         target_dir = Path(out_dir) / run_id
         target_dir.mkdir(parents=True, exist_ok=True)
         out_file = target_dir / "db_snapshot.json"
-        out_file.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+        out_file.write_text(
+            json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         print(f"已导出 A 域运行/审计证据：{out_file}")
     finally:
         await engine.dispose()

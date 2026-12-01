@@ -109,7 +109,9 @@ class RunAdapter:
             )
             return result.rowcount > 0
 
-    async def audit(self, event: AuditEventInput, tx: Transaction | None = None) -> None:
+    async def audit(
+        self, event: AuditEventInput, tx: Transaction | None = None
+    ) -> None:
         _validate_audit_action(event.action)
         async with self._session(tx) as session:
             audit = AuditEvent(

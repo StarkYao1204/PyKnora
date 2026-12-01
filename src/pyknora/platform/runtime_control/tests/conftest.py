@@ -51,11 +51,19 @@ def seed(session_factory):
         run_id = uuid.uuid4()
         now = datetime.now(UTC)
         async with session_factory() as session:
-            session.add(User(user_id=adm, username="adm", display_name="adm", password_hash="x"))
-            session.add(User(user_id=con, username="con", display_name="con", password_hash="x"))
+            session.add(
+                User(user_id=adm, username="adm", display_name="adm", password_hash="x")
+            )
+            session.add(
+                User(user_id=con, username="con", display_name="con", password_hash="x")
+            )
             session.add(Workspace(workspace_id=ws_id, name="ws"))
-            session.add(WorkspaceMember(workspace_id=ws_id, user_id=adm, role="WORKSPACE_ADMIN"))
-            session.add(WorkspaceMember(workspace_id=ws_id, user_id=con, role="CONTRIBUTOR"))
+            session.add(
+                WorkspaceMember(workspace_id=ws_id, user_id=adm, role="WORKSPACE_ADMIN")
+            )
+            session.add(
+                WorkspaceMember(workspace_id=ws_id, user_id=con, role="CONTRIBUTOR")
+            )
             session.add(
                 Run(
                     run_id=run_id,

@@ -55,11 +55,21 @@ def seed(session_factory):
         use = uuid.uuid4()
         async with session_factory() as session:
             for uid, name in [(adm, "adm"), (con, "con"), (use, "use")]:
-                session.add(User(user_id=uid, username=name, display_name=name, password_hash="x"))
+                session.add(
+                    User(
+                        user_id=uid, username=name, display_name=name, password_hash="x"
+                    )
+                )
             session.add(Workspace(workspace_id=ws_id, name="ws"))
-            session.add(WorkspaceMember(workspace_id=ws_id, user_id=adm, role="WORKSPACE_ADMIN"))
-            session.add(WorkspaceMember(workspace_id=ws_id, user_id=con, role="CONTRIBUTOR"))
-            session.add(WorkspaceMember(workspace_id=ws_id, user_id=use, role="KNOWLEDGE_USER"))
+            session.add(
+                WorkspaceMember(workspace_id=ws_id, user_id=adm, role="WORKSPACE_ADMIN")
+            )
+            session.add(
+                WorkspaceMember(workspace_id=ws_id, user_id=con, role="CONTRIBUTOR")
+            )
+            session.add(
+                WorkspaceMember(workspace_id=ws_id, user_id=use, role="KNOWLEDGE_USER")
+            )
             await session.commit()
         return adm, con, use, ws_id, kb_id
 

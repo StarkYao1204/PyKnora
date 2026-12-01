@@ -11,7 +11,7 @@ def test_authz_port_declares_contract_methods() -> None:
 
 
 def test_model_config_port_declares_get_runtime() -> None:
-    assert callable(getattr(ModelConfigPort, "get_runtime"))
+    assert callable(ModelConfigPort.get_runtime)
 
 
 def test_run_port_declares_contract_methods() -> None:

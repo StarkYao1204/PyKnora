@@ -25,7 +25,9 @@ def _ctx(actor_id: uuid.UUID, ws_id: uuid.UUID, role: Role) -> AuthContext:
 async def test_put_grant_and_list(tenancy, seed) -> None:
     adm, con, _, ws_id, kb_id = await seed()
     ctx = _ctx(adm, ws_id, Role.WORKSPACE_ADMIN)
-    grant = await tenancy.put_grant(ctx, kb_id, con, KbGrantInput(level=GrantLevel.READ))
+    grant = await tenancy.put_grant(
+        ctx, kb_id, con, KbGrantInput(level=GrantLevel.READ)
+    )
     assert grant.level == GrantLevel.READ
     assert grant.user_id == con
 
@@ -38,7 +40,10 @@ async def test_put_grant_requires_admin(tenancy, seed) -> None:
     _, con, _, ws_id, kb_id = await seed()
     with pytest.raises(DomainError) as exc:
         await tenancy.put_grant(
-            _ctx(con, ws_id, Role.CONTRIBUTOR), kb_id, con, KbGrantInput(level=GrantLevel.READ)
+            _ctx(con, ws_id, Role.CONTRIBUTOR),
+            kb_id,
+            con,
+            KbGrantInput(level=GrantLevel.READ),
         )
     assert exc.value.code == "FORBIDDEN"
 

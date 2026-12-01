@@ -37,7 +37,9 @@ class LoginResult:
 
 class IdentityService:
     def __init__(
-        self, session_factory: sessionmaker[AsyncSession], session_ttl_seconds: int = 86400
+        self,
+        session_factory: sessionmaker[AsyncSession],
+        session_ttl_seconds: int = 86400,
     ) -> None:
         self._session_factory = session_factory
         self._session_ttl = session_ttl_seconds

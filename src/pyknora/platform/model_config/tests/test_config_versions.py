@@ -13,7 +13,9 @@ from pyknora.contracts.errors import DomainError
 from pyknora.contracts.model_config import ModelConfigInput
 
 
-def _ctx(adm_id: uuid.UUID, ws_id: uuid.UUID, role: Role = Role.WORKSPACE_ADMIN) -> AuthContext:
+def _ctx(
+    adm_id: uuid.UUID, ws_id: uuid.UUID, role: Role = Role.WORKSPACE_ADMIN
+) -> AuthContext:
     return AuthContext(
         request_id=uuid.uuid4(),
         actor_type=ActorType.USER,

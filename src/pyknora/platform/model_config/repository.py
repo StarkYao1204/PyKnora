@@ -86,12 +86,15 @@ class ModelConfigRepository:
             q = q.where(
                 or_(
                     ModelConfig.created_at < c_dt,
-                    and_(ModelConfig.created_at == c_dt, ModelConfig.model_config_id < c_id),
+                    and_(
+                        ModelConfig.created_at == c_dt,
+                        ModelConfig.model_config_id < c_id,
+                    ),
                 )
             )
-        q = q.order_by(ModelConfig.created_at.desc(), ModelConfig.model_config_id.desc()).limit(
-            limit + 1
-        )
+        q = q.order_by(
+            ModelConfig.created_at.desc(), ModelConfig.model_config_id.desc()
+        ).limit(limit + 1)
         rows = list((await session.execute(q)).scalars())
         next_cursor = None
         if len(rows) > limit:

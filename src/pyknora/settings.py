@@ -41,7 +41,11 @@ class Settings(BaseSettings):
 
     @property
     def url_import_allowlist_items(self) -> list[str]:
-        return [item.strip() for item in self.url_import_allowlist.split(",") if item.strip()]
+        return [
+            item.strip()
+            for item in self.url_import_allowlist.split(",")
+            if item.strip()
+        ]
 
 
 def get_settings() -> Settings:

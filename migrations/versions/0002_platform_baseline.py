@@ -52,9 +52,13 @@ def upgrade() -> None:
             sa.ForeignKey("workspaces.workspace_id"),
             primary_key=True,
         ),
-        sa.Column("user_id", sa.Uuid(), sa.ForeignKey("users.user_id"), primary_key=True),
+        sa.Column(
+            "user_id", sa.Uuid(), sa.ForeignKey("users.user_id"), primary_key=True
+        ),
         sa.Column("role", sa.String(32), nullable=False),
-        sa.Column("can_create_kb", sa.Boolean(), nullable=False, server_default=sa.false()),
+        sa.Column(
+            "can_create_kb", sa.Boolean(), nullable=False, server_default=sa.false()
+        ),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -72,7 +76,9 @@ def upgrade() -> None:
             primary_key=True,
         ),
         sa.Column("kb_id", sa.Uuid(), primary_key=True),
-        sa.Column("user_id", sa.Uuid(), sa.ForeignKey("users.user_id"), primary_key=True),
+        sa.Column(
+            "user_id", sa.Uuid(), sa.ForeignKey("users.user_id"), primary_key=True
+        ),
         sa.Column("level", sa.String(16), nullable=False),
         sa.Column(
             "created_at",
@@ -181,7 +187,9 @@ def upgrade() -> None:
 
     op.create_index("ix_runs_workspace_status", "runs", ["workspace_id", "status"])
     op.create_index(
-        "ix_audit_events_workspace_created", "audit_events", ["workspace_id", "created_at"]
+        "ix_audit_events_workspace_created",
+        "audit_events",
+        ["workspace_id", "created_at"],
     )
     op.create_index("ix_auth_sessions_user_id", "auth_sessions", ["user_id"])
 

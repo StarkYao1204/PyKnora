@@ -77,7 +77,9 @@ class AuditEventRepository:
                     and_(AuditEvent.created_at == c_dt, AuditEvent.audit_id < c_id),
                 )
             )
-        q = q.order_by(AuditEvent.created_at.desc(), AuditEvent.audit_id.desc()).limit(limit + 1)
+        q = q.order_by(AuditEvent.created_at.desc(), AuditEvent.audit_id.desc()).limit(
+            limit + 1
+        )
         rows = list((await session.execute(q)).scalars())
         next_cursor = None
         if len(rows) > limit:

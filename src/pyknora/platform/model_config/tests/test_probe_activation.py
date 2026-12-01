@@ -50,7 +50,9 @@ async def test_probe_then_activate(service, workspace) -> None:
     result = await service.probe(ctx, ModelType.EMBEDDING, created.model_config_id)
     assert result.ok is True
     assert result.embedding_dimension == 768
-    activated = await service.activate(ctx, ModelType.EMBEDDING, created.model_config_id)
+    activated = await service.activate(
+        ctx, ModelType.EMBEDDING, created.model_config_id
+    )
     assert activated.status.value == "ACTIVE"
     assert activated.last_probe is not None
     assert activated.last_probe.embedding_dimension == 768

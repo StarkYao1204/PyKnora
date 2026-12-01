@@ -18,7 +18,9 @@ def mask_api_key(api_key: str) -> str:
     return f"{api_key[:3]}***{api_key[-3:]}"
 
 
-def encrypt_api_key(api_key: str, master_key: bytes, key_version: int) -> tuple[str, str]:
+def encrypt_api_key(
+    api_key: str, master_key: bytes, key_version: int
+) -> tuple[str, str]:
     """加密 API Key，返回 (ciphertext, masked)。"""
     ciphertext = encrypt_secret(api_key, master_key, key_version)
     return ciphertext, mask_api_key(api_key)

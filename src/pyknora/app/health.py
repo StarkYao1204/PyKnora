@@ -34,7 +34,9 @@ async def ready(request: Request, response: Response) -> ApiResponse[HealthView]
         async with engine.connect() as connection:
             await connection.execute(text("SELECT 1"))
             version = (
-                await connection.execute(text("SELECT version_num FROM alembic_version LIMIT 1"))
+                await connection.execute(
+                    text("SELECT version_num FROM alembic_version LIMIT 1")
+                )
             ).scalar()
     except Exception:  # noqa: BLE001 - 探针必须兜底任何连接失败并返回 503
         response.status_code = 503

@@ -36,7 +36,9 @@ async def session_factory():
 
 @pytest.fixture
 def service(session_factory):
-    return ModelConfigService(session_factory, derive_master_key("test-master-key"), key_version=1)
+    return ModelConfigService(
+        session_factory, derive_master_key("test-master-key"), key_version=1
+    )
 
 
 @pytest.fixture
@@ -47,9 +49,13 @@ def workspace(session_factory):
         ws_id = uuid.uuid4()
         adm = uuid.uuid4()
         async with session_factory() as session:
-            session.add(User(user_id=adm, username="adm", display_name="adm", password_hash="x"))
+            session.add(
+                User(user_id=adm, username="adm", display_name="adm", password_hash="x")
+            )
             session.add(Workspace(workspace_id=ws_id, name="ws"))
-            session.add(WorkspaceMember(workspace_id=ws_id, user_id=adm, role="WORKSPACE_ADMIN"))
+            session.add(
+                WorkspaceMember(workspace_id=ws_id, user_id=adm, role="WORKSPACE_ADMIN")
+            )
             await session.commit()
         return adm, ws_id
 

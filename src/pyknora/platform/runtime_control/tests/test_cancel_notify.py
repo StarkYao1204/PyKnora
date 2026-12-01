@@ -56,7 +56,13 @@ async def test_list_audit_filter_by_run_id(service, seed) -> None:
 async def test_list_audit_filter_by_action(service, seed) -> None:
     adm, _, ws_id, _ = await seed()
     page = await service.list_audit_events(
-        _ctx(adm, ws_id, Role.WORKSPACE_ADMIN), 20, None, None, "MEMBER_ADDED", None, None
+        _ctx(adm, ws_id, Role.WORKSPACE_ADMIN),
+        20,
+        None,
+        None,
+        "MEMBER_ADDED",
+        None,
+        None,
     )
     assert len(page.items) == 1
     assert page.items[0].action == "MEMBER_ADDED"

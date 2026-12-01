@@ -91,15 +91,29 @@ def seed(session_factory):
                 (user, "user"),
                 (outsider, "outsider"),
             ]:
-                session.add(User(user_id=uid, username=name, display_name=name, password_hash="x"))
+                session.add(
+                    User(
+                        user_id=uid, username=name, display_name=name, password_hash="x"
+                    )
+                )
             session.add(Workspace(workspace_id=ws1, name="tenant-a"))
             session.add(Workspace(workspace_id=ws2, name="tenant-b"))
             # ws1：admin=ADM、contributor=CON、user=USE
-            session.add(WorkspaceMember(workspace_id=ws1, user_id=admin, role="WORKSPACE_ADMIN"))
-            session.add(WorkspaceMember(workspace_id=ws1, user_id=contributor, role="CONTRIBUTOR"))
-            session.add(WorkspaceMember(workspace_id=ws1, user_id=user, role="KNOWLEDGE_USER"))
+            session.add(
+                WorkspaceMember(workspace_id=ws1, user_id=admin, role="WORKSPACE_ADMIN")
+            )
+            session.add(
+                WorkspaceMember(
+                    workspace_id=ws1, user_id=contributor, role="CONTRIBUTOR"
+                )
+            )
+            session.add(
+                WorkspaceMember(workspace_id=ws1, user_id=user, role="KNOWLEDGE_USER")
+            )
             # ws2：admin 仅为 USE（同人跨租户角色不同）
-            session.add(WorkspaceMember(workspace_id=ws2, user_id=admin, role="KNOWLEDGE_USER"))
+            session.add(
+                WorkspaceMember(workspace_id=ws2, user_id=admin, role="KNOWLEDGE_USER")
+            )
             await session.commit()
         return Seed(
             ws1=ws1,

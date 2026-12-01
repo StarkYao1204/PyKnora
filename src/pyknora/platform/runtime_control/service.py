@@ -20,7 +20,10 @@ from pyknora.contracts.enums import AuditOutcome, Role, RunKind, RunStatus
 from pyknora.contracts.errors import FailureView
 from pyknora.contracts.runtime import AuditEventView, RunView
 from pyknora.platform.runtime_control.models import AuditEvent, Run
-from pyknora.platform.runtime_control.repository import AuditEventRepository, RunRepository
+from pyknora.platform.runtime_control.repository import (
+    AuditEventRepository,
+    RunRepository,
+)
 from pyknora.shared.web.errors import forbidden, not_found
 
 

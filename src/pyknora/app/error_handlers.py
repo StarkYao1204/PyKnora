@@ -36,14 +36,21 @@ async def domain_error_handler(request: Request, exc: DomainError) -> JSONRespon
     return _error_response(exc.to_api_error(), request_id_of(request), exc.status)
 
 
-async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+async def validation_error_handler(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
     field_errors: list[FieldError] = []
     for item in exc.errors():
         location = item.get("loc") or ()
-        parts = location[1:] if location and location[0] in {"body", "query", "path"} else location
+        parts = (
+            location[1:]
+            if location and location[0] in {"body", "query", "path"}
+            else location
+        )
         field_errors.append(
             FieldError(
-                field=".".join(str(part) for part in parts), message=str(item.get("msg", ""))
+                field=".".join(str(part) for part in parts),
+                message=str(item.get("msg", "")),
             )
         )
     return _error_response(

@@ -24,7 +24,9 @@ from pyknora.shared.web.errors import not_found
 
 
 class ModelConfigAdapter:
-    def __init__(self, session_factory: sessionmaker[AsyncSession], master_key: bytes) -> None:
+    def __init__(
+        self, session_factory: sessionmaker[AsyncSession], master_key: bytes
+    ) -> None:
         self._session_factory = session_factory
         self._master_key = master_key
 

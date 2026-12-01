@@ -96,7 +96,9 @@ class ModelConfigService:
         )
 
     def _build_runtime(self, config: ModelConfig) -> ModelRuntime:
-        api_key = decrypt_secret(config.api_key_ciphertext, self._master_key, config.key_version)
+        api_key = decrypt_secret(
+            config.api_key_ciphertext, self._master_key, config.key_version
+        )
         dimension: int | None = None
         if config.probe_result and isinstance(config.probe_result, dict):
             dimension = config.probe_result.get("embedding_dimension")
@@ -121,7 +123,9 @@ class ModelConfigService:
             input.api_key.get_secret_value(), self._master_key, self._key_version
         )
         async with self._tx() as session:
-            version = await self._repo.next_version(session, ctx.workspace_id, model_type)
+            version = await self._repo.next_version(
+                session, ctx.workspace_id, model_type
+            )
             config = ModelConfig(
                 model_config_id=uuid.uuid4(),
                 workspace_id=ctx.workspace_id,
@@ -155,7 +159,9 @@ class ModelConfigService:
         items: list[ModelConfigView] = []
         async with self._tx() as session:
             for model_type in ModelType:
-                active = await self._repo.get_active(session, ctx.workspace_id, model_type)
+                active = await self._repo.get_active(
+                    session, ctx.workspace_id, model_type
+                )
                 if active is not None:
                     items.append(self._to_view(active))
         return ModelConfigSlotsView(items=items)

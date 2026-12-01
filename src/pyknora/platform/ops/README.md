@@ -48,9 +48,9 @@ uv run pytest src/pyknora/platform/ops/tests
 
 | 阶段 | 内容 |
 | --- | --- |
-| D04 | 建号/建租户入口与权限 |
-| D12 | 工作区清理与保留策略 |
-| D16+ | Embedding 受控迁移 |
+| 阶段 2 | 建号/建租户入口与权限 |
+| 阶段 3 | 工作区清理与保留策略 |
+| 阶段 3 起 | Embedding 受控迁移 |
 
 ## 7. 验收标准
 

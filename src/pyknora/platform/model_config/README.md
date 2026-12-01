@@ -55,10 +55,10 @@ uv run pytest src/pyknora/platform/model_config/tests
 
 | 阶段 | 内容 |
 | --- | --- |
-| D08 | 版本、密文、掩码 |
-| D09 | 三类探测与指纹 |
-| D10 | 启用规则与唯一性；Embedding 迁移计划 |
-| D12+ | s07 |
+| 阶段 2 | 版本、密文、掩码 |
+| 阶段 2 | 三类探测与指纹 |
+| 阶段 2 | 启用规则与唯一性；Embedding 迁移计划 |
+| 阶段 3 起 | s07 |
 
 ## 7. 验收标准
 

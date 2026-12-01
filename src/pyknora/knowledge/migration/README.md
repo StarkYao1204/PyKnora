@@ -50,10 +50,10 @@ uv run pytest src/pyknora/knowledge/migration/tests
 
 | 阶段 | 内容 |
 | --- | --- |
-| D22 | `plan` 与字段/角色映射 |
-| D23 | `apply` 幂等导入与归档 |
-| D24 | `verify` 与异常清单 |
-| D25+ | s08 迁移部分 |
+| 阶段 4 | `plan` 与字段/角色映射 |
+| 阶段 4 | `apply` 幂等导入与归档 |
+| 阶段 4 | `verify` 与异常清单 |
+| 阶段 5 起 | s08 迁移部分 |
 
 ## 7. 验收标准
 

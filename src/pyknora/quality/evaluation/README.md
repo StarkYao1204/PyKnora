@@ -52,11 +52,11 @@ uv run pytest src/pyknora/quality/evaluation/tests
 
 | 阶段 | 内容 |
 | --- | --- |
-| D16 | runner 与数据集加载（第二波） |
-| D17 | metrics 与口径 |
-| D18 | report 与失败明细 |
-| D19–D20 | 门禁接入、s08 评测部分 |
-| D25+ | 候选版本七项门槛 |
+| 阶段 3 | runner 与数据集加载（第二波） |
+| 阶段 3 | metrics 与口径 |
+| 阶段 3 | report 与失败明细 |
+| 阶段 3–4 | 门禁接入、s08 评测部分 |
+| 阶段 5 起 | 候选版本七项门槛 |
 
 ## 8. 验收标准
 

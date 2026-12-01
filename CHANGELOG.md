@@ -10,7 +10,7 @@
   - 按 `PROJECT_STRUCTURE.md` 建立 `contracts / shared / platform / knowledge / rag / quality / app / worker / devtools` 骨架。
   - 建立顶层 `integration-tests / test-fixtures / mocks / docker / scripts / docs / .github` 目录。
   - 补齐四域 `MODULE.md`、各切片 `README.md`、集成与测试资产说明。
-- **契约版本 `p0.1`（D01–D03 冻结）**
+- **契约版本 `p0.1`（契约冻结阶段冻结）**
   - 冻结 DTO、枚举、错误码、SSE 五类事件与 12 个跨域端口。
   - 冻结跨域约定：域间不 import，只经 Protocol 端口；跨域数据库只存 ID。
 
@@ -40,7 +40,7 @@
 
 | 版本 | 状态 | 范围 | 说明 |
 | --- | --- | --- | --- |
-| `p0.1` | 冻结 | 全部 `contracts/**` | D01–D03 产出，四域并行开发基线 |
+| `p0.1` | 冻结 | 全部 `contracts/**` | 契约冻结阶段产出，四域并行开发基线 |
 
 ## 模块边界变更规则
 

@@ -58,10 +58,10 @@ uv run pytest src/pyknora/rag/retrieval/tests
 
 | 阶段 | 内容 |
 | --- | --- |
-| D08 | 向量检索与作用域 |
-| D09 | 关键词检索与 GIN |
-| D10 | 融合、去重、硬阈值 |
-| D11 | `IndexWritePort` 与 B 联调 |
+| 阶段 2 | 向量检索与作用域 |
+| 阶段 2 | 关键词检索与 GIN |
+| 阶段 2 | 融合、去重、硬阈值 |
+| 阶段 2 | `IndexWritePort` 与 B 联调 |
 
 ## 7. 验收标准
 

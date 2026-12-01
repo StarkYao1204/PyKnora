@@ -491,7 +491,7 @@ flowchart LR
 
 | 冻结区 | 位置 | 归属与变更规则 |
 | --- | --- | --- |
-| **契约 DTO / 枚举 / 错误 / 端口** | `src/pyknora/contracts/**` | 四人共管。D01–D03 冻结为 `p0.1`；之后新增优先用可选字段，改名/改形状/改语义必须生产方 + 全部直接调用方评审，并同步更新 Fake、样例和 `tests/contract` |
+| **契约 DTO / 枚举 / 错误 / 端口** | `src/pyknora/contracts/**` | 四人共管。契约冻结阶段冻结为 `p0.1`；之后新增优先用可选字段，改名/改形状/改语义必须生产方 + 全部直接调用方评审，并同步更新 Fake、样例和 `tests/contract` |
 | **共享基础设施** | `src/pyknora/shared/**` | A 管 `db/security/web`，D 管 `testing`；只放基础设施，禁止业务规则。变更需 A + D 复核 |
 | **模块清单与边界说明** | `src/pyknora/*/MODULE.md` | 各域负责人维护；端口、任务、测试命令、依赖白名单的权威说明 |
 | **数据库迁移链** | `migrations/**` | A 负责编号与合并；B/C 只提交本域表的迁移；跨域关系由双方复核 |
@@ -554,9 +554,9 @@ flowchart LR
 
 | 冲突点 | 风险 | 规避方式 |
 | --- | --- | --- |
-| `contracts/**` | 四人同时改 DTO，反复返工 | D01–D03 冻结 `p0.1`；之后每次变更走「生产方 + 调用方」双评审；破坏性变更升版本；CI 契约回归作为合并门禁 |
-| `app/container.py`、`app/routers.py`、`worker/tasks.py` | 装配文件成为多人热文件 | 每个域暴露 `register(container)` / `router`；中央文件只在 D03 和集成节点动；CODEOWNERS 指定 A/D 合并 |
-| `migrations/versions/` | 迁移编号冲突、链分叉 | 预分配号段：A `0001–0099`，B `0100–0199`，C `0200–0299`；A 每周合并一次；迁移 PR 必须空库 + 旧数据各跑一次 |
+| `contracts/**` | 四人同时改 DTO，反复返工 | 契约冻结阶段冻结 `p0.1`；之后每次变更走「生产方 + 调用方」双评审；破坏性变更升版本；CI 契约回归作为合并门禁 |
+| `app/container.py`、`app/routers.py`、`worker/tasks.py` | 装配文件成为多人热文件 | 每个域暴露 `register(container)` / `router`；中央文件只在契约冻结阶段与集成节点动；CODEOWNERS 指定 A/D 合并 |
+| `migrations/versions/` | 迁移编号冲突、链分叉 | 预分配号段：A `0001–0099`，B `0100–0199`，C `0200–0299`；A 在每个阶段末合并一次；迁移 PR 必须空库 + 旧数据各跑一次 |
 | `shared/**` | 被当成第二个 `utils/` | 只允许无业务的基础设施；A/D 双人复核；领域特有逻辑必须留在本域 |
 | `test-fixtures/**`、`mocks/**` | 一处改动影响所有域 | D 统一维护并版本化；变更在团队频道公告；场景测试锁定数据版本 |
 | `pyproject.toml` / `uv.lock` | 各人私自加依赖、版本漂移 | A 统一维护；新增依赖在 PR 中注明域与用途；CI 使用锁文件 |
@@ -565,11 +565,11 @@ flowchart LR
 
 ### 5.3 分支与交付节奏
 
-- **主干 + 短分支**：`feat/A-02-tenant-authz`、`feat/B-04-ingest-pipeline`、`feat/C-04-langgraph-qa`、`feat/D-03-quality-rules`；分支生命周期不超过 3 天。
-- **D01–D03**：四人共同冻结 `contracts/`、`devtools/fakes`、`devtools/seeds`、`test-fixtures/tenants`；产出契约版本 `p0.1` 和统一 Mock。
-- **D04–D11**：各域只跑本域单测；跨域依赖全用 Fake；每周一次接口对齐会。
-- **D12–D24**：按场景逐个把 Fake 替换为真实实现；`integration-tests/scenarios` 逐场景点亮。
-- **D25–D27**：D-07 在同一候选版本汇总七项门槛；A/B/C 提交本域复验证据。
+- **主干 + 短分支**：`feat/A-02-tenant-authz`、`feat/B-04-ingest-pipeline`、`feat/C-04-langgraph-qa`、`feat/D-03-quality-rules`；分支在单个阶段内完成并合并。
+- **阶段 1**：四人共同冻结 `contracts/`、`devtools/fakes`、`devtools/seeds`、`test-fixtures/tenants`；产出契约版本 `p0.1` 和统一 Mock。
+- **阶段 2**：各域只跑本域单测；跨域依赖全用 Fake；每个阶段一次接口对齐会。
+- **阶段 3–4**：按场景逐个把 Fake 替换为真实实现；`integration-tests/scenarios` 逐场景点亮。
+- **阶段 5**：D-07 在同一候选版本汇总七项门槛；A/B/C 提交本域复验证据。
 
 ### 5.4 构建产物与依赖清单
 

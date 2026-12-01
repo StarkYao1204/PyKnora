@@ -43,6 +43,10 @@
 - 状态迁移事务内完成，条件更新防并发。
 - 测试：pytest + 临时目录 + 临时 schema + Fake 端口。
 
+### 4.1 S-B2 内存 Repository 台账备注
+
+> S-B2 内存 `InMemoryDocumentRepository` 仅用于 Fake 开发自测；不持久化、不支持多 Worker 共享数据。后续接入 `shared/db` 时新增 `PostgreSQLDocumentRepository`，遵守同一套 `DocumentRepository` Protocol，service / api 无改动。
+
 ## 5. 单元测试
 
 ```powershell

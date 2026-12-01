@@ -2,7 +2,9 @@
 .SYNOPSIS
     启动 API
 .DESCRIPTION
-    状态：骨架占位，待实现。
+    开发模式启动 FastAPI（uvicorn reload）。
 #>
 
-Write-Host "TODO: dev-api"
+$ErrorActionPreference = "Stop"
+Set-Location (Split-Path -Parent $PSScriptRoot)
+uv run uvicorn pyknora.app.main:app --host 127.0.0.1 --port 8000 --reload

@@ -1,14 +1,75 @@
 [project]
 name = "pyknora"
 version = "0.1.0"
-description = "Add your description here"
+description = "PyKnora P0 可信知识问答系统后端"
 readme = "README.md"
 requires-python = ">=3.13.7"
-dependencies = []
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "pydantic",
+    "pydantic-settings",
+    "sqlalchemy",
+    "greenlet",
+    "asyncpg",
+    "alembic",
+    "procrastinate",
+    "pgvector",
+    "httpx",
+    "structlog",
+    "python-multipart",
+    "argon2-cffi",
+    "cryptography",
+    "pillow",
+    "pypdfium2",
+    "python-docx",
+    "trafilatura",
+    "jieba",
+    "langchain",
+    "langchain-deepseek",
+]
 
-[project.scripts]
-pyknora = "pyknora:main"
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "ruff",
+    "import-linter",
+    "pytest-cov",
+]
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["src/pyknora", "integration-tests"]
+
+[tool.importlinter]
+root_package = "pyknora"
+
+[[tool.importlinter.contracts]]
+name = "四域互不导入"
+type = "independence"
+modules = [
+    "pyknora.platform",
+    "pyknora.knowledge",
+    "pyknora.rag",
+    "pyknora.quality",
+]
+
+[[tool.importlinter.contracts]]
+name = "分层依赖方向"
+type = "layers"
+layers = [
+    "app",
+    "platform|knowledge|rag|quality",
+    "contracts|shared",
+]
+containers = ["pyknora"]

@@ -11,8 +11,16 @@ from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import sessionmaker
 
+from pyknora.contracts.ports import AuthzPort, ModelConfigPort, RunPort
+from pyknora.platform.adapters.authz import AuthzAdapter
+from pyknora.platform.adapters.model_config import ModelConfigAdapter
+from pyknora.platform.adapters.run import RunAdapter
 from pyknora.settings import Settings
 from pyknora.shared.db.engine import make_engine, make_session_factory
+from pyknora.shared.security.envelope import derive_master_key
+
+# 开发环境主密钥缺失时的固定兜底，仅用于本地启动；生产由 _verify 强制非空。
+_DEV_MASTER_KEY = "dev-insecure-master-key-not-for-production"
 
 
 @dataclass
@@ -20,6 +28,9 @@ class Container:
     settings: Settings
     engine: AsyncEngine
     session_factory: sessionmaker[AsyncSession]
+    authz: AuthzPort
+    model_config: ModelConfigPort
+    run: RunPort
 
 
 def _verify_production_settings(settings: Settings) -> None:
@@ -41,8 +52,16 @@ def build_container(settings: Settings) -> Container:
     if settings.app_env == "production":
         _verify_production_settings(settings)
     engine = make_engine(settings)
+    session_factory = make_session_factory(engine)
+    master_key_raw = settings.master_key or (
+        _DEV_MASTER_KEY if settings.app_env != "production" else ""
+    )
+    master_key = derive_master_key(master_key_raw)
     return Container(
         settings=settings,
         engine=engine,
-        session_factory=make_session_factory(engine),
+        session_factory=session_factory,
+        authz=AuthzAdapter(session_factory),
+        model_config=ModelConfigAdapter(session_factory, master_key),
+        run=RunAdapter(session_factory),
     )

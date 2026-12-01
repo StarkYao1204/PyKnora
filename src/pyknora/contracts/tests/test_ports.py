@@ -1,6 +1,19 @@
-"""端口签名与 Fake 实现一致性。
-
-状态：骨架占位，待实现。
-"""
+"""端口签名回归：A 的 AuthzPort / ModelConfigPort / RunPort 契约方法声明。"""
 
 from __future__ import annotations
+
+from pyknora.contracts.ports import AuthzPort, ModelConfigPort, RunPort
+
+
+def test_authz_port_declares_contract_methods() -> None:
+    for name in ("resolve", "require_kbs", "recheck_actor", "grant_creator"):
+        assert callable(getattr(AuthzPort, name))
+
+
+def test_model_config_port_declares_get_runtime() -> None:
+    assert callable(getattr(ModelConfigPort, "get_runtime"))
+
+
+def test_run_port_declares_contract_methods() -> None:
+    for name in ("start", "finish", "cancel_requested", "audit"):
+        assert callable(getattr(RunPort, name))

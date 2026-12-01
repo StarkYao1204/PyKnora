@@ -49,7 +49,7 @@ pyknora/
 │       │   ├── runtime.py                      # 执行预算、运行终态、取消信号、审计事件
 │       │   ├── knowledge.py                    # 知识库、文档版本、任务、URL、SourceRef/Locator
 │       │   ├── qa.py                           # 会话、消息、检索证据、引用
-│       │   ├── sse.py                          # run.started/delta/citation/error/finished 五类事件
+│       │   ├── sse.py                          # run.started/answer.delta/answer.citation/run.error/run.finished 五类事件
 │       │   ├── quality.py                      # 页输入、识别候选、审核决策、评测报告
 │       │   ├── ports.py                        # 12 个跨域 Protocol 端口
 │       │   └── tests/                          # 契约自测：字段、枚举、端口签名

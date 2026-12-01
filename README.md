@@ -1,1 +1,125 @@
 # PyKnora
+
+面向个人与企业的多租户、多角色可信 RAG 系统（P0）。工作区即租户与数据隔离边界；内容贡献者在授权知识库上传文档或合规导入 URL；知识使用者在授权知识库中多轮问答并获得可核验的原文引用。
+
+## 项目定位
+
+- **形态**：模块化单体 API + 独立异步 Worker；单机 Docker Compose + Nginx 部署；Web 端为独立开发的 Vue 3 客户端，经 REST/SSE 接入。
+- **P0 主线**：建租户 → 配模型 → 建知识库 → 上传/导入 → 入库发布 → 混合检索问答（SSE + 引用）→ 取消/限额/审计 → 迁移与离线评测门禁。
+- **约束**：四域并行开发，跨域只通过 `contracts/` 的 DTO 与 Protocol 端口交互；跨域数据库只存 ID，不做外键。
+
+## 技术栈（定稿）
+
+| 层 | 选型 |
+| --- | --- |
+| 前端 | Vue 3 + TypeScript + Vite（独立开发，经接口接入） |
+| 后端 | Python + FastAPI + Pydantic + Uvicorn（HTTPS REST/SSE） |
+| 编排 | LangGraph `StateGraph`（API 进程内）；LangChain + `langchain-deepseek` 聊天 |
+| 数据 | PostgreSQL + pgvector；Jieba + `tsvector`/GIN；Procrastinate 任务队列 |
+| 解析 | PDFium（`pypdfium2`）、`python-docx`、Trafilatura |
+| 云模型 | 云 OCR、云多模态、云 Embedding、云 Rerank（独立异步 HTTPS 客户端） |
+| 安全 | 服务端会话（PostgreSQL）、CSRF、AES-GCM 信封加密、字段白名单审计 |
+| 部署 | Docker Compose + Nginx（SSE 关闭缓冲）、私有原件持久卷 |
+
+## 四域索引
+
+| 域 | 目录 | 负责模块 | 主要能力 |
+| --- | --- | --- | --- |
+| **A · 平台** | [`platform`](src/pyknora/platform/MODULE.md) | M1 身份租户、M2 模型配置、M7 运行控制 | 登录/会话/CSRF、三角色与库级授权、三类模型配置与探测、运行终态与取消、审计 |
+| **B · 入库** | [`knowledge`](src/pyknora/knowledge/MODULE.md) | M3 知识资产、M4 入库、M8 迁移 | 知识库与文档生命周期、五格式解析、OCR 降级、双索引发布、URL 导入、WeKnora 迁移 |
+| **C · 问答** | [`rag`](src/pyknora/rag/MODULE.md) | M2 推理、M5 检索、M6 问答 | `stream_chat`/`embed_texts`/`rerank`、`hybrid_search`、LangGraph 问答、SSE、引用 |
+| **D · 质量** | [`quality`](src/pyknora/quality/MODULE.md) | M4 识别质量、M8 评测 | 多模态复核、OCR 初检、离线评测与七项上线门禁 |
+
+共享与装配层：
+
+| 层 | 目录 | 职责 |
+| --- | --- | --- |
+| 契约（冻结区） | [`contracts`](src/pyknora/contracts/README.md) | DTO、枚举、错误码、SSE 事件、12 个跨域端口（p0.1） |
+| 共享基础设施（半冻结） | [`shared`](src/pyknora/shared/README.md) | db / security / observability / storage / web / testing |
+| 装配 | [`app`](src/pyknora/app/main.py)、[`worker`](src/pyknora/worker/app.py) | FastAPI 工厂与依赖注入、Procrastinate Worker |
+| 开发支撑 | [`devtools`](src/pyknora/devtools/README.md) | 端口 Fake、双租户三角色种子 |
+| 集成与门禁 | [`integration-tests`](integration-tests/README.md) | 契约回归 + s01–s08 场景 + 七项门槛 |
+| 测试资产 | [`test-fixtures`](test-fixtures/README.md)、[`mocks`](mocks/README.md) | 版本化测试数据与外部服务 HTTP 替身 |
+
+## 角色与关键状态
+
+- **角色**：`workspace_admin`（工作区管理员）、`content_contributor`（内容贡献者）、`knowledge_user`（知识使用者）；每租户一种固定角色，库级授权限定范围。
+- **文档状态（用户可见）**：`queued` 排队中、`parsing` 解析中、`completed` 已完成、`failed` 解析失败。
+- **运行终态**：`COMPLETED` / `CANCELLED` / `FAILED` / `TIMEOUT`，条件更新保证唯一。
+- **发布**：向量与关键词索引都就绪才切换 `active_version_id`；旧版自切换起失效。
+- **越权**：直接读取异工作区资源返回 403（`AC-01.3`），文案不泄露资源详情。
+
+## 快速开始
+
+```powershell
+# 1. 安装依赖（uv）
+uv sync
+
+# 2. 准备运行配置
+Copy-Item .env.example .env
+
+# 3. 启动本地依赖（pgvector / nginx / mocks）
+docker compose -f docker/docker-compose.test.yml up -d
+
+# 4. 初始化数据库
+make migrate
+
+# 5. 写入双租户种子
+make seed
+
+# 6. 启动 API 与 Worker
+.\scripts\dev-api.ps1
+.\scripts\dev-worker.ps1
+```
+
+测试：
+
+```powershell
+make test-platform    # A 域
+make test-knowledge   # B 域
+make test-rag         # C 域
+make test-quality     # D 域
+make test-integration # 场景集成（需 compose 依赖）
+make lint             # ruff + import-linter 结构门禁
+```
+
+## 七项上线门槛
+
+| 指标 | 基线 |
+| --- | --- |
+| 非 AI CRUD P95 | `< 500 ms`（20 并发） |
+| 混合检索 P95 | `< 1 s`（10 万 Chunk） |
+| 问答首 Token P95 | `< 3 s` |
+| 支持文件入库成功率 | `≥ 98%` |
+| 回答引用准确率 | `≥ 95%` |
+| 无答案拒答准确率 | `≥ 90%` |
+| 越权安全回归拦截率 | `100%` |
+
+另验收 `AC-09.1/09.2`：点击停止后 1 秒内停止新增文字、保留已输出内容、状态 `CANCELLED`、终止后台生成。
+
+## 开发约定
+
+1. **依赖方向**：`app / worker → 四域 → contracts / shared`，四域之间无 import；由 `import-linter` 在 CI 强制。
+2. **跨域调用**：只认 `contracts/ports.py` 的 Protocol，实现由 `app/container.py` 注入；单测一律用 `devtools/fakes`。
+3. **切片结构**：`api.py / service.py / repository.py / models.py / README.md / tests/`，切片间通过本域 service 协作。
+4. **契约变更**：先改提案与影响域，再同步调用方、Fake、样例与 `integration-tests/contract`，破坏性变更升版本并记入 `CHANGELOG.md`。
+5. **迁移编号**：A `0001–0099`，B `0100–0199`，C `0200–0299`；跨域只存 ID。
+6. **测试资产**：`test-fixtures/**`、`mocks/**` 只读版本化，由 D 维护。
+
+## 文档索引
+
+- [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md) —— 目录结构、依赖规则、测试策略、并行分工
+- [docs/architecture/overview.md](docs/architecture/overview.md) —— **系统架构定稿**（技术选型、流程、权限、运行控制）
+- [docs/architecture/module-map.md](docs/architecture/module-map.md) —— M1–M8 与四域/任务/场景映射
+- [docs/architecture/data-ownership.md](docs/architecture/data-ownership.md) —— 表归属与跨域读写边界
+- [docs/api/rest.md](docs/api/rest.md)、[sse.md](docs/api/sse.md)、[errors.md](docs/api/errors.md)
+- [CHANGELOG.md](CHANGELOG.md) —— 契约版本与边界变更记录
+
+## P0 节奏
+
+| 阶段 | 范围 | 产出 |
+| --- | --- | --- |
+| D01–D03 | 契约冻结 | `contracts/` p0.1、Fake、种子、测试资产 |
+| D04–D11 | 第一波功能 + 单测 | 工作区/角色/模型配置/文档/解析/OCR/检索/问答，跨域全用 Fake |
+| D12–D24 | 第二波 + 真实接入 | 覆盖与批量、URL 导入、异常追踪、迁移；逐场景点亮 s01–s08 |
+| D25–D27 | 发布门禁 | 同一候选版本七项上线门槛 |

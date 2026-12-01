@@ -1,59 +1,42 @@
 # 错误码与可重试性
 
-> 定义位置：`contracts/errors.py`。REST 返回 `ApiError`，SSE 在 `error` 事件中返回相同 `code`。
-> `retryable` 表示客户端/Worker 是否应自动重试；不代表"多试一定成功"。
+> **唯一依据：** `01-统一接口契约.md` §1.1。定义位置：`contracts/errors.py`。
+> 错误包络：`{"error": {"code", "message", "retryable", "details"?}, "request_id": "<uuid>"}`。
+> `code` 用于分支，`message` 用于展示；`details` 只允许各错误约定的字段；审计只保留脱敏摘要。
 
-## 1. 通用
+## 1. 错误码总表
 
-| code | HTTP | retryable | 说明 |
-| --- | --- | --- | --- |
-| `bad_request` | 400 | 否 | 参数不合法 |
-| `unauthorized` | 401 | 否 | 未登录或会话失效 |
-| `forbidden` | 403 | 否 | 无权限；**直接读取异工作区资源按 AC-01.3 返回 403**，文案不泄露资源详情 |
-| `csrf_invalid` | 403 | 否 | CSRF 缺失或错误 |
-| `not_found` | 404 | 否 | 本租户内不存在 |
-| `conflict` | 409 | 否 | 状态冲突 |
-| `payload_too_large` | 413 | 否 | 超过 30MB |
-| `unsupported_media_type` | 415 | 否 | 格式不支持 |
-| `rate_limited` | 429 | 是 | 触发限流 |
-| `internal_error` | 500 | 是（有限） | 未预期错误 |
-| `dependency_unavailable` | 503 | 是 | 依赖暂不可用 |
+| HTTP | 错误码 | 使用场景与公开细节 |
+| --- | --- | --- |
+| 400/422 | `INVALID_REQUEST`、`INVALID_CURSOR`、`URL_INVALID` | 格式、游标、无效 URL；422 可返回 `field_errors[{field, message}]` |
+| 401 | `SESSION_REQUIRED`、`INVALID_CREDENTIALS` | 会话缺失/过期；登录失败 |
+| 403 | `FORBIDDEN`、`CSRF_INVALID`、`URL_POLICY_BLOCKED` | 权限（含跨租户统一文案）、CSRF、来源或出站策略；URL 可用 `reason_code` |
+| 404/410 | `NOT_FOUND`、`VERSION_UNAVAILABLE` | 同授权范围缺失；已知引用指向失效版本（先判权再 410） |
+| 409 | `KB_NAME_CONFLICT`、`CONFIRMATION_REQUIRED`、`CONFIRMATION_STALE`、`INVALID_STATE`、`IDEMPOTENCY_CONFLICT`、`STREAM_ALREADY_EXISTS`、`MODEL_PROBE_REQUIRED`、`MODEL_MIGRATION_REQUIRED` | 需要确认时返回 `confirmation_token`、`expires_at`；重复流只对原提交者返回 `run_id` |
+| 413/415 | `FILE_TOO_LARGE`、`UNSUPPORTED_FILE_TYPE` | 超过 30,000,000 字节；不支持或不匹配的文件内容 |
+| 429/502/503/504 | `RATE_LIMITED`、`UPSTREAM_BAD_RESPONSE`、`UPSTREAM_UNAVAILABLE`、`UPSTREAM_TIMEOUT` | 依 `retryable` 重试；可给 `retry_after_ms`；上游原始错误不进入响应 |
 
-## 2. 业务
+## 2. 可重试性
 
-| code | HTTP | retryable | 说明 |
-| --- | --- | --- | --- |
-| `auth_failed` | 401 | 否 | 登录失败（不区分原因） |
-| `kb_name_conflict` | 409 | 否 | 同租户知识库重名 |
-| `document_duplicate` | 409 | 否 | 同内容重复上传 |
-| `document_state_invalid` | 409 | 否 | 状态不允许该操作 |
-| `ingest_failed` | 422 | 视原因 | 入库失败，详情见 `details.reason` |
-| `url_not_allowed` | 403 | 否 | 白名单/robots/许可拒绝 |
-| `url_ssrf_blocked` | 400 | 否 | 内网/环回/保留地址或重定向拦截 |
-| `url_duplicate` | 409 | 否 | 已存在同规范化 URL 记录 |
-| `citation_gone` | 410 | 否 | 引用资源已删除/覆盖/失效 |
-| `model_probe_failed` | 422 | 视原因 | 探测失败（超时/鉴权/维度/评分） |
-| `model_config_not_probed` | 409 | 否 | 未探测不可启用 |
-| `run_limit_exceeded` | 429 | 否 | 超限额（步数/Token/时长） |
-| `run_already_terminal` | 409 | 否 | 运行已终结（幂等返回当前终态） |
-| `run_timeout` | 504 | 否 | 运行超时，终态 `TIMEOUT` |
+| 类别 | `retryable` | 说明 |
+| --- | --- | --- |
+| 参数/权限/CSRF/状态冲突/确认失效 | `false` | 需修正请求或重新确认 |
+| `RATE_LIMITED`、`UPSTREAM_UNAVAILABLE`、`UPSTREAM_TIMEOUT` | `true` | 按预算有界重试 |
+| `UPSTREAM_BAD_RESPONSE` | 视情况 | 协议异常，有限重试后终止 |
+| `SESSION_REQUIRED` | `false` | 需重新登录 |
+| `VERSION_UNAVAILABLE` | `false` | 引用已失效，不可恢复 |
 
-## 3. 结构
+## 3. 异步任务的失败
 
-```json
-{
-  "code": "ingest_failed",
-  "message": "文档解析失败",
-  "retryable": true,
-  "details": {"reason": "parse_error", "attempt": 2, "page": 7, "run_id": "..."},
-  "request_id": "..."
-}
-```
+异步审核/入库失败通常不体现在 HTTP 错误码，而在任务详情的 `failure: FailureView` 中；任务详情接口仍返回 200。
+
+`FailureView = {code, message, retryable, details?, page_no?}`；常见原因码：
+
+`OCR_CALL_FAILED`、`OCR_LOW_VALUE`、`BLANK_CONFIRMED`、`TEXT_UNREADABLE`、`SOURCE_MISMATCH`、`UNSUPPORTED_ADDITION`、`REVIEW_REJECTED`、`VISION_CALL_FAILED`、`BUDGET_EXCEEDED`、`EGRESS_DENIED`。
 
 ## 4. 约定
 
 - `code` 稳定，前端按它分支；`message` 可本地化。
-- `details` 不含正文、密钥、Cookie、完整模型请求体。
-- 异工作区直读返回 `forbidden`（403）；本租户内不存在返回 `not_found`（404），两者文案均不泄露资源详情。
-- 审计采用字段白名单并对错误摘要二次脱敏。
+- `details` 不含正文、密钥、Cookie、完整模型请求体；审计使用字段白名单 + 二次脱敏。
+- 跨租户资源统一 `403 FORBIDDEN`，文案不泄露资源详情；同租户缺失 `404`。
 - 新增错误码需在 `contracts/errors.py` 登记并更新本文件。

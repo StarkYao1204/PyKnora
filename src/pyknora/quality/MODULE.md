@@ -2,66 +2,59 @@
 
 > 负责人：**D · 质量与门禁**
 > 写入范围：`src/pyknora/quality/**`、`src/pyknora/devtools/**`、`test-fixtures/**`、`mocks/**`、`integration-tests/**`、`.github/workflows/**`
-> 复核人：D 主笔，B 复核质量接口，A 复核 CI/镜像，C 复核评测口径
+> **字段、枚举与入口以 01/02 为准。**
 
 ## 1. 边界
 
 **负责：**
 
-- 云多模态适配：页图结构化转录、出站最小化、失败分类、预算与并发。
-- 页级质量：OCR 初检（`pass` / `fallback` / `skip_blank`）与多模态二次审核（`pass` / `reject`），阈值按文档类型配置并用标注样本校准。
-- 离线评测：场景执行、指标（Recall@K、引用准确率、拒答准确率、TTFT）、报告与七项上线门禁。
-- 共享测试资产与 CI：`test-fixtures/`、`mocks/`、`integration-tests/`、`.github/workflows/`。
+- 云多模态适配 `VisionPort.recognize`：按页识别、出站最小化、结构化转录、失败分类、预算。
+- 页级质量 `PageQualityPort.review_ocr/review_vision`：初检 `PASS` / `FALLBACK` / `SKIP_BLANK`，复核 `PASS` / `REJECT`；阈值按文档类型与版本校准。
+- 离线评测：`python -m pyknora.quality.eval run --suite <path> --base-url <url> --out <path>`，输出 `EvalReport` 与失败明细。
+- 共享测试资产与 CI：`test-fixtures/`、`mocks/`、`integration-tests/`、`.github/`。
 
-**不负责：** 入库流水线编排（B）、问答生成（C）、运行记录（A）。
+**不负责：** 入库编排与落库（B）、问答生成（C）、运行记录（A）。D 不拥有业务表写入；决策作为端口返回值，由 B 落 `page_quality_records`。
 
 ## 2. 切片
 
 | 切片 | 目录 | 职责 |
 | --- | --- | --- |
-| vision | `quality/vision/` | `VisionPort`、出站、页图最小化 |
-| review | `quality/review/` | 阈值策略、OCR 初检、二次审核、`PageQualityPort` |
+| vision | `quality/vision/` | `VisionPort.recognize`、出站、页图最小化 |
+| review | `quality/review/` | 阈值策略、`review_ocr`、`review_vision` |
 | evaluation | `quality/evaluation/` | 评测 CLI、runner、metrics、report、datasets |
 
 ## 3. 端口
 
-**提供：** `VisionPort`（B）、`PageQualityPort`（B）。
+**提供：** `VisionPort.recognize`（B）、`PageQualityPort.review_ocr/review_vision`（B）。
 
 **消费：** `ContentReader`（B，评测抽样）、`RetrievalPort`（C，可选）。
 
 ## 4. 数据归属
 
-P0 无业务表。评测报告与失败明细写入 `dist/eval/`（构建产物），不入库。
-`quality/evaluation/datasets/` 只放**版本清单与标注索引**，不放大文件；实际数据在 `test-fixtures/eval/`。
+D 无业务表。页质量记录由 B 写入 `page_quality_records`；评测报告与失败明细写入 `dist/eval/<run_id>/`，不入库。
+`quality/evaluation/datasets/` 只放版本清单与标注索引，不放大文件。
 
 ## 5. 接口规范
 
-**端口（`contracts/quality.py`）：**
+| 类型 | 关键字段 |
+| --- | --- |
+| `PageInput` | `version:VersionRef`、`attempt:AttemptRef`、`page_no`、`image_ref?`、`width_px?`、`height_px?`、`has_visible_content?`、`document_type` |
+| `PageCandidate` | `page_no`、`recognition_source: OCR/VISION`、`status: SUCCESS/ERROR`、`text?`、`blocks[]`、`confidence?`、`failure?` |
+| `QualityPolicyRef` | `policy_version`、`document_type`、`thresholds` |
+| `PageReviewDecision` | `page_no`、`stage`、`recognition_source`、`policy_version`、`verdict`、`reason_codes[]`、`scores`、`checked_at` |
 
-- `VisionPort.transcribe(page: PageInput, budget: RunContext) -> VisionResult`
-- `PageQualityPort.decide(page: PageInput, policy: ReviewPolicyRef) -> ReviewDecision`
-
-**CLI：**
-
-```powershell
-uv run python -m pyknora.quality.evaluation run    --dataset <version> --api <base_url> --out dist/eval
-uv run python -m pyknora.quality.evaluation report --run <run_id>
-```
-
-**门禁：** 输出 `EvalReport`（七项指标、阈值、通过/失败、失败明细），作为 `ci-release.yml` 判定输入。
+`ReviewVerdict = PASS / FALLBACK / SKIP_BLANK / REJECT`；`FALLBACK` 只在初检产生。
 
 ## 6. 技术栈
 
-- HTTP：httpx（超时、重试、错误分类）、云多模态 API；凭据只读挂载。
-- 策略：版本化阈值对象 + 纯函数判定；记录识别路径、阈值版本、结论与原因类别。
-- 评测：pytest 场景执行 + httpx REST/SSE 客户端；指标用标准库与 numpy（如需）。
-- Mock：独立 HTTP 服务（`mocks/`），与真实端口同构。
-- CI：GitHub Actions 分域流水线 + 发布门禁。
+- httpx（超时、重试、错误分类）+ 云多模态 API；凭据只读挂载。
+- 版本化策略对象 + 纯函数判定；记录识别路径、阈值版本、结论、原因码。
+- 评测：pytest + httpx（REST/SSE）；指标用标准库与 numpy（如需）。
+- Mock：`mocks/` 与真实端口同构；CI：GitHub Actions。
 
-## 7. 任务（Worker）
+## 7. 任务
 
-- `quality.eval_run`（可选）：长评测异步执行，产出报告路径。
-- `quality.vision_review`：批量复核任务（与 B 的入库流程协调）。
+- 可选 `quality.eval_run`（长评测异步）与 `quality.vision_review`（批量复核，与 B 协调）。
 
 ## 8. 单元测试
 
@@ -74,27 +67,38 @@ make test-quality
 | --- | --- |
 | `vision/tests` | 结构化转录、五类失败分类、页图最小化、预算与并发 |
 | `review/tests` | 短页、空白页、乱码、原页不对应、阈值版本切换、误准入样本 |
-| `evaluation/tests` | 指标口径、门禁判定边界、报告失败明细 |
-| `tests/test_review_paths.py` | 初检 → 降级 → 二次审核全路径（mock 服务） |
-
-`devtools/tests` 另验证 Fake 与端口一致性，归属 D 但属于跨域资产。
+| `evaluation/tests` | 指标口径、门禁边界、失败明细 |
+| `tests/test_review_paths.py` | 初检 → 降级 → 复核全路径（mock） |
 
 ## 9. 分阶段交付
 
-| 阶段 | 内容 | 验收 |
+| 阶段 | 任务 | 验收 |
 | --- | --- | --- |
-| D01–D03 | 冻结质量 DTO；`mocks/`、`test-fixtures/`、CI 骨架 | 契约测试绿 |
-| D04–D08 | vision + review 策略与初检 | 短页/空白/乱码路径绿 |
-| D09–D12 | 二次审核与端口实现 | s03 通过 |
-| D13–D20 | evaluation runner + metrics + report（第二波） | s08 评测部分通过 |
-| D21–D24 | 七项门禁接入 `ci-release.yml` | 门槛可判定 |
-| D25–D27 | 候选版本七项门槛汇总 | 发布证据包 |
+| 阶段 1 | `D-01` CI、REST/SSE 客户端、Mock、种子 | CI 可跑 |
+| 阶段 2 | `D-02` 多模态适配 | 出站与失败分类 |
+| 阶段 2 | `D-03` 初检与复核 | 稳定结论与原因 |
+| 阶段 3 | `D-04` 质量回归 | 两路径与拦截 |
+| 阶段 3 | `D-05` 评测集/执行器/门禁 | 可重复报告 |
+| 阶段 4 | `D-06` 端到端联调 | 真实环境证据 |
+| 阶段 5 | `D-07` 七项门禁汇总 | 发布报告 |
 
 ## 10. 验收标准
 
-- s03 两类降级与二次复核；s08 迁移与离线评测门禁通过。
-- 七项上线门槛（`docs/architecture/overview.md` §1.3）在同一候选版本上全部达标。
-- 页图出站仅发送当前待识别页；嵌入/重排/聊天各按最小必要输入。
-- 阈值按文档类型与标注样本校准；`reject` 页不进入索引，`skip_blank` 不产生外部调用。
-- `mocks/` 覆盖成功、超时、限流、鉴权失败、异常载荷五类响应。
-- CI 分域触发：仅自身目录或 `contracts` 变化触发；`contracts` 变化触发全模块回归。
+- s03 两类降级与二次复核；s08 评测门禁通过。
+- 七项上线门槛（架构 §1.3）在同一候选版本全部达标。
+- 页图出站仅当前页；嵌入/重排/聊天按最小必要输入。
+- `SKIP_BLANK` 不产生外部调用；`REJECT` 不进入索引。
+- `mocks/` 覆盖成功、超时、限流、鉴权失败、异常载荷。
+- CI 分域触发；`contracts` 变化触发全模块回归。
+
+## PRD 追踪
+
+| 任务 | PRD | 场景 |
+| --- | --- | --- |
+| `D-01` | 支撑全部 `FR`；`AC-P0-05` 测试入口 | 全场景 |
+| `D-02` | `FR-004` 补充（OCR 降级）、`AC-04.1/04.2` | s03 |
+| `D-03` | `FR-004` 补充、`AC-04.1`~`04.3` | s03 |
+| `D-04` | `FR-004`、`AC-04.1`~`04.3` | s03 |
+| `D-05` | `PRD-D14`、§8.1、§8.2 | s08 |
+| `D-06` | `AC-01/02/03/04`、`AC-P0-05` | 全场景 |
+| `D-07` | §8.1、§8.2 | 发布门禁 |

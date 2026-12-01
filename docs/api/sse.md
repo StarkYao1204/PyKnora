@@ -1,62 +1,54 @@
 # SSE 事件与取消语义
 
-> 端点：`POST /api/chat-sessions/{id}/message-streams`
-> 响应：`text/event-stream`；Nginx 需关闭代理缓冲（`proxy_buffering off`）。
-> 依据 `docs/architecture/overview.md` §7.2、§10.1。
+> **唯一依据：** `01-统一接口契约.md` §4、`02-统一数据与字段规范.md` §4。
+> 端点：`POST /api/v1/workspaces/{workspace_id}/chat-sessions/{session_id}/message-streams`
+> 请求头：`Accept: text/event-stream`、`X-CSRF-Token`、`Idempotency-Key`；请求体 `ChatQuestionInput{question, kb_ids}`。
 
-## 1. 与 LangGraph 的映射
+## 1. 发送规则
 
-- 每轮问答 = 一次 LangGraph `StateGraph` 运行；FastAPI 消费 LangGraph `astream` 事件。
-- **只向用户输出"回答生成节点"的正文**；改写、检索、重排、判断节点的中间内容不得进入 SSE。
+- 服务端**先持久化本轮问题与运行 ID**，再开始输出。
+- 任一所选知识库越权：**开流前**返回普通 JSON `403 FORBIDDEN`，不建立流。
+- 只发送回答生成节点**已校验的正文**；改写、检索、重排、判断节点的中间内容不得进入 SSE。
 - 后端只认本轮证据中合法的引用编号；标准拒答时引用集合为空。
+- 事件 `seq` 严格递增，可用 `id: <run_id>:<seq>`。
+- 轻量保活用 SSE 注释；发出 `run.finished` 后关闭连接。
+- 断开连接按取消流程清理上游；P0 不提供断线续传，客户端用 `GET W/runs/{run_id}` 与消息接口查询落库内容。
 
-## 2. 事件类型（`contracts/sse.py`）
+## 2. 事件类型
 
-| 事件 | 载荷 | 说明 |
-| --- | --- | --- |
-| `run.started` | `run_id`、`message_id`、`session_id` | 必为首个事件 |
-| `delta` | `text`、`seq` | 增量文本，可多次 |
-| `citation` | `citation_id`、`SourceRef`、`snippet`、`ordinal` | 已核验引用 |
-| `error` | `code`、`message`、`retryable` | 可选；之后仍必须有 `finished` |
-| `finished` | `status`、`usage`、`duration_ms` | 必为最后事件 |
+| 事件 | `data` 类型 | 关键字段 | 规则 |
+| --- | --- | --- | --- |
+| `run.started` | `SseStarted` | `seq`、`run_id`、`request_id`、`question_message_id`、`answer_message_id` | 开流后首个业务事件 |
+| `answer.delta` | `SseDelta` | `seq`、`run_id`、`text` | 仅回答节点已校验正文；拒答可发标准短文 |
+| `answer.citation` | `SseCitation` | `seq`、`run_id`、`citation: CitationView` | 已核验的本轮引用；拒答无引用 |
+| `run.error` | `SseError` | `seq`、`run_id`、`error: ApiError` | 超时/权限/模型异常；脱敏原因；随后必发终态 |
+| `run.finished` | `SseFinished` | `seq`、`run_id`、`status: RunStatus`、`answer_kind: AnswerKind`、`answer_message_id` | 结束事件；终态先落库再发送；不允许 `RUNNING` |
 
-`status` 取值与运行终态一致：`completed` / `cancelled` / `failed` / `timeout`。
+`RunStatus = RUNNING / COMPLETED / CANCELLED / FAILED / TIMEOUT`。
+`AnswerKind = ANSWER / REFUSAL / PARTIAL / NONE`。
 
-## 3. 顺序约束
+- 无证据：`COMPLETED` + `REFUSAL`，引用为空。
+- 取消/失败/超时：按已发送内容决定 `PARTIAL` 或 `NONE`。
 
-1. 首个事件必须是 `run.started`。
-2. 最后一个事件必须是 `finished`，且只出现一次。
-3. `citation` 不得早于首个 `delta`；`ordinal` 在消息内唯一且递增。
-4. `error` 之后不得再出现 `delta`。
-5. 部分输出只保留已发送的正文与已核验的引用。
+## 3. 取消语义（AC-09.1 / AC-09.2）
 
-## 4. 取消语义（AC-09.1 / AC-09.2）
+- 客户端点击停止：界面 1 秒内停止追加增量，并调用 `POST S/runs/{run_id}/cancellation`。
+- API 持久化取消意图并 `LISTEN/NOTIFY`（通知只带 `run_id`）；执行端重读已提交状态，短间隔补读弥补丢通知。
+- 取消信号终止 LangGraph 运行与当前模型调用，关闭 LangChain 异步聊天流；保留已发送正文与已核验引用。
+- 完成、取消、超时抢占时，条件更新只允许一次终结；已终态重复调用返回当前 `CancelView`（200）。
+- 服务端证据需记录：请求到停流耗时、`CANCELLED` 终态、已发内容保留、上游终止。
 
-- 用户点击停止：界面**1 秒内**停止追加增量，并提交经租户和会话鉴权的取消请求。
-- API 持久记录取消意图；以 PostgreSQL `LISTEN` / `NOTIFY` 唤醒执行进程；通知只携带运行标识，执行进程读取已存状态，并用短间隔检查弥补通知丢失。
-- 取消信号终止 LangGraph 运行和当前模型调用，**关闭 LangChain 异步聊天流**，保留已发送内容，记录 `CANCELLED`。
-- 客户端断开连接 = 取消意图；服务端仍须写入唯一终态。
-- 完成、取消、超时抢占时，只有一次终结生效。
-
-## 5. 示例
+## 4. 示例
 
 ```text
 event: run.started
-data: {"run_id":"...","message_id":"...","session_id":"..."}
+data: {"seq":1,"request_id":"...","run_id":"...","question_message_id":"...","answer_message_id":"..."}
 
-event: delta
-data: {"seq":1,"text":"根据"}
+event: answer.delta
+data: {"seq":2,"run_id":"...","text":"当前授权知识库中未找到相关依据。"}
 
-event: delta
-data: {"seq":2,"text":"《制度 V2》第 3 页"}
-
-event: citation
-data: {"citation_id":"...","ordinal":1,"source_ref":{"doc_id":"...","version_id":"...","locator":{"kind":"page","page":3}},"snippet":"..."}
-
-event: finished
-data: {"status":"completed","usage":{"prompt_tokens":...,"completion_tokens":...},"duration_ms":1234}
+event: run.finished
+data: {"seq":3,"run_id":"...","status":"COMPLETED","answer_kind":"REFUSAL","answer_message_id":"..."}
 ```
 
-## 6. 错误
-
-SSE 内的 `error.code` 与 REST 错误码一致，见 `docs/api/errors.md`。鉴权失败发生在建立流之前，按普通 REST 返回 401/403。
+错误事件使用与 REST 相同的 `ApiError.code`，见 `docs/api/errors.md`。

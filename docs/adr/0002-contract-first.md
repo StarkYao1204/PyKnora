@@ -11,7 +11,7 @@
 ## 决策
 
 - `src/pyknora/contracts/**` 为冻结区，是四域唯一共享面。
-- D01–D03 冻结为契约版本 `p0.1`：枚举、错误码、DTO、SSE 五类事件、12 个跨域端口。
+- 契约冻结阶段冻结为契约版本 `p0.1`：枚举、错误码、DTO、SSE 五类事件、12 个跨域端口。
 - 之后只做**向后兼容的新增**；改名、改形状、改语义必须由生产方 + 全部直接调用方评审。
 - 破坏性变更提升契约主版本，并在 `CHANGELOG.md` 留档。
 - 契约变更必须同步：`devtools/fakes`、`test-fixtures`、`integration-tests/contract`。

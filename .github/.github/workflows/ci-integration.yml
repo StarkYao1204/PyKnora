@@ -1,0 +1,12 @@
+# 场景集成测试（compose）
+# 状态：骨架占位，待实现。
+name: ci-integration
+
+on:
+  workflow_dispatch:
+
+jobs:
+  placeholder:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "TODO"

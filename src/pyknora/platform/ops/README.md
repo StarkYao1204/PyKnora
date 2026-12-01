@@ -1,38 +1,38 @@
 # ops · 受控运维
 
-> 所属：A 域 platform · 负责人 A
+> 所属：A 域 platform · 负责人 A · 依据 01 §2.1 末、§5 `ContentMaintenance`、§6
 
 ## 1. 职责
 
-- 受控运维动作：建号、建租户、工作区清理、保留策略执行。
-- Embedding 配置受控迁移：在租户已有向量数据时，由运维执行重算/回填后切换启用版本（配合 `model_config`）。
-- 每个动作有明确权限与审计留痕；只做"最小必要"操作。
+- 受控运维入口：初始化账号与租户、启用迁移账号凭据、按保留策略清理工作区。
+- 保证初始部署时每个工作区至少一位管理员。
+- Embedding 受控迁移：确认待启用配置与 `EmbeddingMigrationPlan`，B/C 对账完整后切换有效配置指针。
+- 该入口**不进入公开 REST 表**：通过部署内网、受控 CLI 或运维角色鉴权的独立端点暴露。
 
-**不做：** 日常业务 CRUD；不提供任意 SQL 或批量改写能力。
+**不做：** 日常业务 CRUD；不提供任意 SQL 或批量改写。
 
-## 2. 接口规范
+## 2. 接口/入口
 
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| `POST` | `/ops/users` | 创建账号（仅运维角色） |
-| `POST` | `/ops/workspaces` | 创建租户并指定管理员 |
-| `POST` | `/ops/workspaces/{id}/cleanup` | 触发工作区清理（软删 + 异步回收） |
-| `POST` | `/ops/workspaces/{id}/embedding-migration` | 受控切换 Embedding 配置 |
-| `GET` | `/ops/jobs/{id}` | 运维任务状态 |
+| 入口 | 说明 |
+| --- | --- |
+| 建账号 / 建租户 | 受控运维命令或内网端点；指定首位 ADM |
+| 工作区清理 | 调 `ContentMaintenance.schedule_workspace_cleanup(ctx, workspace_id, tx)` → `DeletionJobView` |
+| 迁移账号启用 | 为存量用户启用本地凭据（由 B 的迁移流程调用） |
+| Embedding 迁移 | 创建 `EmbeddingMigrationPlan`，验证有效版本快照后切换 |
 
-约定：运维端点校验运维角色；所有动作写 `execution_audits`；清理遵循保留策略，不可绕过。
+约定：每个动作写 `audit_events`；清理遵循保留策略；迁移计划必须绑定 `from_config_id`/`to_config_id` 与 `active_version_snapshot_sha256`。
 
 ## 3. 依赖
 
-- 表：复用 `users`、`workspaces`、`execution_audits`。
-- 端口：`ContentMaintenance`（B）用于内容侧回收登记；`ModelConfigPort`（A）取待启用配置。
-- 任务：`platform.cleanup_workspace`。
+- 表：复用 `users`、`workspaces`、`audit_events`。
+- 端口：`ContentMaintenance`（B）、`ModelConfigPort`（本域）、`IndexWritePort`（C，迁移写入）。
+- 任务：`CLEANUP_WORKSPACE`。
 
 ## 4. 技术栈
 
-- FastAPI + SQLAlchemy 2.x async。
-- 异步清理与迁移通过 Procrastinate，幂等键 = `workspace_id + epoch` / `workspace_id + config_version`。
-- 测试：pytest + 临时 schema + Fake 任务端口。
+- FastAPI + SQLAlchemy 2.x async；或受控 CLI（`uv run python -m pyknora.platform.ops ...`）。
+- 异步清理经 Procrastinate，幂等键 = 目标 + 快照。
+- 测试：pytest + 临时 schema + Fake 端口。
 
 ## 5. 单元测试
 
@@ -40,21 +40,21 @@
 uv run pytest src/pyknora/platform/ops/tests
 ```
 
-- 权限：非运维角色访问 403。
-- 清理：保留策略生效、重复清理幂等、审计留痕、内容侧维护被调用。
-- Embedding 迁移：迁移完成前不切换；失败可回滚到旧配置。
+- 权限：非运维/非 ADM 访问拒绝。
+- 清理：保留策略生效、重复清理幂等、审计留痕、`ContentMaintenance` 被调用一次。
+- Embedding 迁移：迁移未完成不切换；失败沿用旧配置。
 
 ## 6. 分阶段交付
 
 | 阶段 | 内容 |
 | --- | --- |
-| D11 | 建号/建租户端点与权限 |
-| D12 | 清理任务与保留策略 |
-| D12+ | Embedding 受控迁移与运维审计 |
+| D04 | 建号/建租户入口与权限 |
+| D12 | 工作区清理与保留策略 |
+| D16+ | Embedding 受控迁移 |
 
 ## 7. 验收标准
 
-- 仅运维角色可调用；所有动作可审计。
-- 清理不删除仍在保留期内的工作区；重复触发结果一致。
-- 新 Embedding 配置仅在迁移完成后切换，切换前旧配置继续服务。
+- 仅受控身份可调用；所有动作可审计。
+- 清理不删除保留期内工作区；重复触发结果一致。
+- 新 Embedding 配置仅在对账完整后切换。
 - 不提供任意数据改写入口；异常输入返回 400/403。

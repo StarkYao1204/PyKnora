@@ -1,33 +1,34 @@
 # s02 · 文件入库与发布
 
-> 主要域：B · 复核：B、C（索引）、D（发布门禁）
+> 主要域：B · 复核：B、C、D
 
-## 场景目标
+## 目标
 
-验证五格式上传、解析发布、覆盖更新、失败重试与级联删除的完整链路。
+验证五格式上传、任务阶段推进、双索引发布、覆盖、重试与级联删除。
 
-## 前置条件
+## 前置
 
-- 测试依赖已拉起（pgvector / mocks）。
-- 样例：`test-fixtures/documents/` 五格式各一份 + 损坏/空/超大边界样本。
+- compose 依赖就绪；样例 `test-fixtures/documents/`（五格式 + 损坏/空/超大）。
+- 已建知识库与授权。
 
 ## 步骤
 
-1. 依次上传 PDF/DOCX/TXT/MD/HTML，轮询状态至 `completed`（四态：排队中/解析中/已完成/解析失败）。
-2. 对同一文档覆盖更新，生成 V2。
-3. 构造一次解析失败，重试至成功。
-4. 删除知识库，检查文档与索引清理登记。
-5. 校验边界：30MB、格式不符、空文件。
+1. 依次 `POST K/uploads` 上传 PDF/DOCX/TXT/MD/HTML，轮询 `W/ingestion-jobs/{job_id}` 至 `SUCCEEDED`，文档 `VersionStatus=READY` 且为 `active_version_id`。
+2. 对同一文档覆盖更新，生成新 `version_id`。
+3. 构造解析失败，`POST K/document-retry-batches` 重试至成功。
+4. `POST K/deletions` 删除知识库（非空需确认令牌），检查 `W/deletion-jobs/{job_id}`。
+5. 校验边界：30,000,000 字节、格式不符、空文件。
 
 ## 验收编号
 
 | 编号 | 验收点 |
 | --- | --- |
-| S02-1 | 五格式均发布成功，`SourceRef` 定位正确（页号/章节/行号） |
-| S02-2 | 覆盖生成新版本；切换前 V1 仍可预览，切换后检索只返回 V2；切换后旧版不可检索/预览 |
-| S02-3 | 失败重试幂等：不产生重复切片与重复版本 |
-| S02-4 | 删除知识库后文档不可见，索引删除被登记且幂等 |
-| S02-5 | 30MB 内通过；超限 413；格式不符 415；空文件 400 |
+| S02-1 | 五格式均 `READY`；`SourceLocator` 正确（PDF 页号 / 章节 / 行号 / 网页 URL） |
+| S02-2 | 覆盖生成新版本；切换前旧版可预览，切换后检索只返回新 `active_version_id`，旧版不可检索/预览 |
+| S02-3 | 失败重试幂等：不产生重复 `document_chunks`；过期 `attempt_id` 不能发布 |
+| S02-4 | 删除立即撤销可见性；原件、切片、索引清理完成后 `DeletionJobView` 才成功 |
+| S02-5 | 超限 `413 FILE_TOO_LARGE`；格式不符 `415 UNSUPPORTED_FILE_TYPE`；空文件 `422 INVALID_REQUEST` |
+| S02-6 | 批量操作逐项返回 `ACCEPTED/SKIPPED/REJECTED`，无权项不泄露存在性 |
 
 ## 运行
 

@@ -118,7 +118,7 @@ pyknora/
 │       │   │   ├── README.md
 │       │   │   ├── api.py                      # /model-configs 与 probe/activation
 │       │   │   ├── service.py                  # 配置版本、探测指纹、启用规则
-│       │   │   ├── repository.py               # workspace_model_configs 读写
+│       │   │   ├── repository.py               # model_configs 读写
 │       │   │   ├── models.py                   # 本切片表定义
 │       │   │   ├── crypto.py                   # 信封加密调用适配
 │       │   │   └── tests/                      # 掩码、无效配置拦截、双租户隔离
@@ -129,7 +129,7 @@ pyknora/
 │       │   │   ├── README.md
 │       │   │   ├── api.py                      # /runs、/audit-events、cancel
 │       │   │   ├── service.py                  # 唯一终态、限额、取消意图
-│       │   │   ├── repository.py               # runs/execution_audits 读写
+│       │   │   ├── repository.py               # runs/audit_events 读写
 │       │   │   ├── models.py                   # 本切片表定义
 │       │   │   ├── cancellation.py             # LISTEN/NOTIFY 与补读
 │       │   │   └── tests/                      # 竞态、丢通知、脱敏
@@ -202,7 +202,7 @@ pyknora/
 │       │   ├── adapters/                       # B 对外提供的端口实现
 │       │   │   ├── content_reader.py           # ContentReader
 │       │   │   ├── content_maintenance.py      # ContentMaintenance
-│       │   │   ├── ingest_task.py              # IngestTaskPort
+│       │   │   ├── ingest_task.py              # 入库任务投递（Procrastinate JobPayloadV1）
 │       │   │   └── tests/                      # 端口契约一致性
 │       │   └── tests/                          # B 域跨切片测试
 │       │       ├── conftest.py
@@ -265,8 +265,8 @@ pyknora/
 │       │   ├── review/                         # OCR 初检与多模态二次复核
 │       │   │   ├── README.md
 │       │   │   ├── policy.py                   # 按文档类型的阈值与版本
-│       │   │   ├── ocr_review.py               # 初检：pass/fallback/skip_blank
-│       │   │   ├── vision_review.py            # 复核：pass/reject
+│       │   │   ├── ocr_review.py               # 初检：PASS/FALLBACK/SKIP_BLANK
+│       │   │   ├── vision_review.py            # 复核：PASS/REJECT
 │       │   │   ├── adapters.py                 # PageQualityPort 实现
 │       │   │   └── tests/                      # 短页、空白、乱码、原页不对应
 │       │   ├── evaluation/                     # 离线评测与发布门禁

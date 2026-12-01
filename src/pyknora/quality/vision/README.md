@@ -1,41 +1,38 @@
 # vision · 云多模态适配
 
-> 所属：D 域 quality · 负责人 D
+> 所属：D 域 quality · 负责人 D · 依据 01 §5、02 §5
 
 ## 1. 职责
 
-- 页图结构化转录：标题、段落、表格、脚注、页码。
-- 出站最小化：**仅发送当前待识别页面**的图像，剥离元数据；调用前校验租户出站授权。
+- `VisionPort.recognize`：按页结构化转录（标题、段落、表格、脚注、坐标）与原页定位。
+- 出站最小化：**仅发送当前待识别页面**；读取前校验租户、私有原件引用与出站策略。
 - 失败分类：超时 / 限流 / 鉴权 / 载荷 / 内容不可识别。
-- 预算与并发：单页调用、像素上限、调用次数；与云 OCR 分别配置并发额度。
+- 预算与并发：单页调用、像素上限、调用次数；与云 OCR 分别配置。
 
-**不做：** 质量阈值判定（`review`）、入库编排（B）。
+**不做：** 质量判定（`review`）、入库编排（B）。
 
 ## 2. 接口规范
 
-`VisionPort`（`contracts/ports.py`）：
-
 ```text
-transcribe(page: PageInput, budget: RunContext) -> VisionResult
+VisionPort.recognize(ctx: ExecutionContext, page: PageInput, budget: ExecutionBudget)
+    -> PageCandidate
 ```
 
-- `PageInput`：页图引用、页码、文档类型、目标语言、租户出站策略。
-- `VisionResult`：结构化块、置信度、耗时、用量；失败时带稳定错误码。
-- 输出约束：只转录图像中可辨认的信息，并带原页定位信息。
-
-约定：实现不得在本地留存页图；调用日志只记录页号、供应商与结果摘要。
+- `PageCandidate`：`page_no`、`recognition_source = VISION`、`status = SUCCESS/ERROR`、`text?`、`blocks[{text,bbox?}]`、`confidence?`、`failure?`。
+- 提示约束：只转录原图可辨认的文字/字段；输出带页号与可选坐标。
+- 调用失败区分可重试与最终失败；有限重试受本次预算约束。
 
 ## 3. 依赖
 
-- 契约：`contracts/quality.py`（`PageInput`、`VisionResult`、`RecognitionCandidate`）。
-- 共享：`shared/observability`（出站审计与脱敏）。
-- Mock：`mocks/vision`（成功、失败、复核不通过）。
+- 契约：`contracts/quality.py`、`contracts/runtime.py`。
+- 共享：`shared/observability`。
+- Mock：`mocks/vision`。
 
 ## 4. 技术栈
 
-- httpx（超时、重试、错误分类）；云多模态 API；凭据只读部署挂载。
-- 页图裁剪与缩放（Pillow，如需要）在出站前完成。
-- 测试：pytest + `mocks/vision`；超时与预算用可控时钟。
+- httpx；云多模态 API；凭据只读挂载。
+- 页图裁剪/缩放（Pillow）在出站前完成。
+- 测试：pytest + `mocks/vision` + 可控时钟。
 
 ## 5. 单元测试
 
@@ -43,10 +40,10 @@ transcribe(page: PageInput, budget: RunContext) -> VisionResult
 uv run pytest src/pyknora/quality/vision/tests
 ```
 
-- 结构化转录字段完整性与顺序；只含可辨认信息。
-- 五类失败分类映射正确。
-- 出站请求仅含当前页图像，无多余元数据；超预算直接拒绝。
-- 大页图按像素上限缩放后仍可转录。
+- 结构化字段完整性与顺序。
+- 五类失败分类映射。
+- 出站仅含当前页；超预算拒绝。
+- 大页图缩放后仍可转录。
 
 ## 6. 分阶段交付
 
@@ -55,11 +52,11 @@ uv run pytest src/pyknora/quality/vision/tests
 | D04 | 适配器与结果结构 |
 | D05 | 失败分类与超时 |
 | D06 | 出站最小化与预算 |
-| D12+ | s03 二次复核接入 |
+| D12+ | s03 复核接入 |
 
 ## 7. 验收标准
 
-- s03 中二次复核路径可用。
+- s03 二次复核路径可用。
 - 出站仅发送待识别页；敏感字段不进入请求。
-- 超时与限流可重试，鉴权失败不重试。
-- 单页调用有硬上限，超限返回稳定错误。
+- 超时/限流可重试，鉴权失败不重试。
+- 单页调用有硬上限，超限返回稳定失败原因。

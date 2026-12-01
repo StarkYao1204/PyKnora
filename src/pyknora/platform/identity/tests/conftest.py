@@ -18,6 +18,7 @@ from pyknora.app.routers import api_router
 from pyknora.platform.adapters.authz import AuthzAdapter
 from pyknora.platform.identity import models as identity_models  # noqa: F401
 from pyknora.platform.identity.models import User
+from pyknora.platform.identity.repository import normalize_username
 from pyknora.platform.identity.service import IdentityService
 from pyknora.platform.tenancy.service import TenancyService
 from pyknora.settings import Settings
@@ -54,7 +55,7 @@ def create_user(session_factory):
             session.add(
                 User(
                     user_id=user_id,
-                    username=username,
+                    username=normalize_username(username),
                     display_name=display_name,
                     password_hash=hash_password(password),
                 )

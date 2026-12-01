@@ -45,3 +45,10 @@ async def test_get_user_returns_view(identity, create_user) -> None:
     user = await identity.get_user(result.session_token)
     assert user.user_id == user_id
     assert user.username == "alice"
+
+
+async def test_login_username_case_insensitive(identity, create_user) -> None:
+    user_id = await create_user("Alice")
+    result = await identity.login("ALICE", "secret")
+    assert result.user.user_id == user_id
+    assert result.user.username == "alice"

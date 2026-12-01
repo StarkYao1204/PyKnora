@@ -15,6 +15,7 @@ import uuid
 from sqlalchemy import select
 
 from pyknora.platform.identity.models import User
+from pyknora.platform.identity.repository import normalize_username
 from pyknora.platform.tenancy.models import Workspace, WorkspaceMember
 from pyknora.settings import get_settings
 from pyknora.shared.db.engine import make_engine, make_session_factory
@@ -25,6 +26,7 @@ async def create_user(username: str, password: str, display_name: str | None) ->
     settings = get_settings()
     engine = make_engine(settings)
     factory = make_session_factory(engine)
+    username = normalize_username(username)
     try:
         async with factory() as session:
             existing = await session.execute(select(User).where(User.username == username))
@@ -48,6 +50,7 @@ async def create_workspace(name: str, admin_username: str) -> int:
     settings = get_settings()
     engine = make_engine(settings)
     factory = make_session_factory(engine)
+    admin_username = normalize_username(admin_username)
     try:
         async with factory() as session:
             admin = (

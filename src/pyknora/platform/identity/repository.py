@@ -21,6 +21,11 @@ def hash_session_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def normalize_username(username: str) -> str:
+    """规范化用户名键：去除首尾空白并小写（02 §2.3 规范化唯一）。"""
+    return username.strip().lower()
+
+
 def as_utc(value: datetime) -> datetime:
     """DB 读回时间统一为 aware UTC（SQLite 无时区时按 UTC 补齐）。"""
     if value.tzinfo is None:
@@ -39,7 +44,9 @@ def session_is_active(auth_session: AuthSession, now: datetime) -> bool:
 
 class UserRepository:
     async def get_by_username(self, session: AsyncSession, username: str) -> User | None:
-        result = await session.execute(select(User).where(User.username == username))
+        result = await session.execute(
+            select(User).where(User.username == normalize_username(username))
+        )
         return result.scalar_one_or_none()
 
     async def get_by_id(self, session: AsyncSession, user_id: uuid.UUID) -> User | None:

@@ -84,3 +84,21 @@ async def test_remove_last_admin_forbidden(tenancy, seed) -> None:
     with pytest.raises(DomainError) as exc:
         await tenancy.remove_member(_ctx(adm, ws_id, Role.WORKSPACE_ADMIN), adm)
     assert exc.value.code == "INVALID_STATE"
+
+
+async def test_add_use_member_forces_no_create(tenancy, seed, create_user) -> None:
+    adm, _, _, ws_id, _ = await seed()
+    new_uid = await create_user("use2")
+    ctx = _ctx(adm, ws_id, Role.WORKSPACE_ADMIN)
+    member = await tenancy.add_member(
+        ctx, MemberInput(user_id=new_uid, role=Role.KNOWLEDGE_USER, can_create_kb=True)
+    )
+    assert member.can_create_kb is False
+
+
+async def test_admin_member_view_can_create_kb_true(tenancy, seed) -> None:
+    adm, _, _, ws_id, _ = await seed()
+    ctx = _ctx(adm, ws_id, Role.WORKSPACE_ADMIN)
+    page = await tenancy.list_members(ctx, 20, None)
+    adm_view = next(m for m in page.items if m.user.user_id == adm)
+    assert adm_view.can_create_kb is True

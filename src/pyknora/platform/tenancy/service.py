@@ -40,12 +40,21 @@ def _user_view(user) -> UserView:
     return UserView(user_id=user.user_id, username=user.username, display_name=user.display_name)
 
 
+def _effective_can_create_kb(role: Role, flag: bool) -> bool:
+    """角色约束覆盖能力标记：ADM 恒可建库、USE 恒不可、CON 取成员标记。"""
+    if role == Role.WORKSPACE_ADMIN:
+        return True
+    if role == Role.KNOWLEDGE_USER:
+        return False
+    return flag
+
+
 def _member_view(member: WorkspaceMember, user: UserView) -> MemberView:
     return MemberView(
         user=user,
         workspace_id=member.workspace_id,
         role=Role(member.role),
-        can_create_kb=member.can_create_kb,
+        can_create_kb=_effective_can_create_kb(Role(member.role), member.can_create_kb),
         created_at=member.created_at,
     )
 
@@ -93,7 +102,7 @@ class TenancyService:
                 workspace_id=ws.workspace_id,
                 name=ws.name,
                 role=Role(member.role),
-                can_create_kb=member.can_create_kb,
+                can_create_kb=_effective_can_create_kb(Role(member.role), member.can_create_kb),
             )
             for member, ws in rows
         ]
@@ -111,7 +120,7 @@ class TenancyService:
             workspace_id=ws.workspace_id,
             name=ws.name,
             role=Role(member.role),
-            can_create_kb=member.can_create_kb,
+            can_create_kb=_effective_can_create_kb(Role(member.role), member.can_create_kb),
         )
 
     async def list_members(
@@ -134,11 +143,12 @@ class TenancyService:
             existing = await self._members.get(session, ctx.workspace_id, input.user_id)
             if existing is not None:
                 raise conflict("INVALID_STATE", "该用户已是工作区成员。")
+            flag = input.can_create_kb if input.can_create_kb is not None else False
             member = WorkspaceMember(
                 workspace_id=ctx.workspace_id,
                 user_id=input.user_id,
                 role=input.role.value,
-                can_create_kb=input.can_create_kb if input.can_create_kb is not None else False,
+                can_create_kb=_effective_can_create_kb(input.role, flag),
             )
             await self._members.add(session, member)
         return _member_view(member, _user_view(user))
@@ -155,8 +165,11 @@ class TenancyService:
             if patch.role is not None and patch.role != Role(member.role):
                 await self._guard_last_admin(session, ctx.workspace_id, member)
                 member.role = patch.role.value
+                member.can_create_kb = _effective_can_create_kb(patch.role, member.can_create_kb)
             if patch.can_create_kb is not None:
-                member.can_create_kb = patch.can_create_kb
+                member.can_create_kb = _effective_can_create_kb(
+                    Role(member.role), patch.can_create_kb
+                )
             await session.flush()
         return _member_view(member, _user_view(user))
 

@@ -12,6 +12,7 @@ from sqlalchemy.pool import StaticPool
 from pyknora.platform.adapters.authz import AuthzAdapter
 from pyknora.platform.identity import models as identity_models  # noqa: F401
 from pyknora.platform.identity.models import User
+from pyknora.platform.identity.repository import normalize_username
 from pyknora.platform.tenancy import models as tenancy_models  # noqa: F401
 from pyknora.platform.tenancy.models import Workspace, WorkspaceMember
 from pyknora.platform.tenancy.service import TenancyService
@@ -71,7 +72,12 @@ def create_user(session_factory):
         user_id = uuid.uuid4()
         async with session_factory() as session:
             session.add(
-                User(user_id=user_id, username=username, display_name=username, password_hash="x")
+                User(
+                    user_id=user_id,
+                    username=normalize_username(username),
+                    display_name=username,
+                    password_hash="x",
+                )
             )
             await session.commit()
         return user_id

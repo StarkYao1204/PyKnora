@@ -1,45 +1,42 @@
 # providers · 模型适配与推理网关
 
-> 所属：C 域 rag · 负责人 C
+> 所属：C 域 rag · 负责人 C · 依据 01 §5、02 §4
 
 ## 1. 职责
 
-- 聊天：LangChain + `langchain-deepseek`（`ChatDeepSeek` 异步流式），暴露统一 `stream_chat`。
-- Embedding：独立异步 HTTPS 客户端，暴露 `embed_texts`（批量、维度校验、顺序保持）。
-- Rerank：独立异步 HTTPS 客户端，暴露 `rerank`（候选标识保持、有限评分）。
-- 真实探测 `probe`：聊天覆盖真实流式响应，Embedding 校验维度，Rerank 校验候选标识与评分。
-- 错误归一：超时 / 限流 / 鉴权 / 载荷错误 → 稳定错误码。
+- `stream_chat`：LangChain `ChatDeepSeek` 异步流；取消时关闭流。
+- `embed_texts`：独立异步 HTTPS 客户端；批量保持输入顺序、维度固定。
+- `rerank`：独立异步 HTTPS 客户端；校验候选身份、拒绝重复/非有限评分。
+- `probe`：`CHAT` 验证有效流、`EMBEDDING` 校验维度、`RERANK` 校验候选 ID 与有限评分。
+- 错误归一：`RATE_LIMITED` / `UPSTREAM_TIMEOUT` / `UPSTREAM_UNAVAILABLE` / `UPSTREAM_BAD_RESPONSE`。
 
 **不做：** 配置存储与加密（A）、检索策略（`retrieval`）。
 
 ## 2. 接口规范
 
-`ModelProviderPort`（`contracts/ports.py`）：
-
-| 方法 | 说明 |
-| --- | --- |
-| `stream_chat(runtime, messages, budget)` | 返回增量迭代器；支持中途取消与连接关闭 |
-| `embed_texts(runtime, texts)` | 返回与输入等长的向量；维度与配置一致 |
-| `rerank(runtime, query, candidates)` | 返回带原始标识的评分 |
-| `probe(runtime)` | 三类探测，返回 `ProbeResult` 与指纹 |
+| 方法 | 输入 → 输出 | 说明 |
+| --- | --- | --- |
+| `probe(runtime)` | `ModelRuntime` → `ProbeResult` | 三类真实探测，绑定配置指纹 |
+| `stream_chat(ctx, input, cancel)` | `ExecutionContext`/`ChatModelInput`/`CancelSignal` → 异步 `ModelDelta` | 分片不直接映射用户 SSE |
+| `embed_texts(ctx, texts, migration_plan?)` | 文本 → `EmbeddingBatch{model_config_id,dimension,vectors}` | 顺序保持；混入其他配置拒绝 |
+| `rerank(ctx, query, candidates)` | 授权候选 → `RankedCandidate{chunk_id,score,rank}` | `rank` 从 1 起；拒绝未知/重复候选 |
 
 约定：
 
-- 调用时绑定当前租户与配置版本（`ModelRuntime`）。
-- 超时来自预算；取消信号 200ms 内生效；不得吞掉流内错误。
-- 出站只发送最小必要输入（问题/切片/授权候选/已核验上下文）。
+- 调用绑定当前租户与配置版本；`ModelRuntime.api_key` 为短生命周期密钥，禁止序列化与普通日志。
+- 超时来自预算；取消 200ms 内生效；不吞流内错误。
+- 出站只发最小必要输入：问题/切片/授权候选/已核验上下文。
 
 ## 3. 依赖
 
-- 契约：`contracts/model_config.py`（`ModelRuntime`、`ProbeResult`）、`contracts/runtime.py`（`RunContext`）。
-- 共享：`shared/observability`（出站日志脱敏）。
+- 契约：`contracts/model_config.py`、`contracts/runtime.py`、`contracts/qa.py`。
+- 共享：`shared/observability`（出站脱敏）。
 - Mock：`mocks/deepseek`、`mocks/embeddings`、`mocks/rerank`。
 
 ## 4. 技术栈
 
-- LangChain `ChatDeepSeek`（异步流式）+ httpx（Embedding/Rerank 直连）。
-- SSE/chunk 解析；取消通过异步任务取消与连接关闭。
-- 测试：pytest + HTTP mock 服务 + 可控时钟与预算。
+- LangChain `ChatDeepSeek` + httpx；SSE/chunk 解析；异步取消。
+- 测试：pytest + HTTP mock + 可控时钟与预算。
 
 ## 5. 单元测试
 
@@ -47,24 +44,24 @@
 uv run pytest src/pyknora/rag/providers/tests
 ```
 
-- 聊天分片顺序与拼接一致；取消后连接关闭、无残留任务。
-- Embedding 批量顺序、维度不符报错、空输入。
+- 聊天分片顺序与拼接；取消后连接关闭、无残留任务。
+- Embedding 顺序、维度不符、空输入。
 - Rerank 候选缺失、评分越界、标识对齐。
-- `probe` 三类：流式响应、维度、标识与评分。
-- 超时/限流/鉴权错误映射为稳定错误码。
+- `probe` 三类行为与失败原因。
+- 超时/限流/鉴权映射为契约错误码。
 
 ## 6. 分阶段交付
 
 | 阶段 | 内容 |
 | --- | --- |
 | D04 | `stream_chat` 与错误归一 |
-| D05 | `embed_texts` 与维度校验 |
-| D06 | `rerank` 与标识保持 |
-| D07 | `probe` 三类探测（配合 A 的 s07） |
+| D05 | `embed_texts` 与维度 |
+| D06 | `rerank` 与标识 |
+| D07 | `probe`（配合 A 的 s07） |
 
 ## 7. 验收标准
 
-- s07 探测隔离通过（与 A 联调）。
-- 流式取消后无后台任务、无连接泄漏。
-- 所有外部错误都有稳定错误码且 `retryable` 标注正确。
+- s07 探测隔离通过。
+- 流式取消无后台任务、无连接泄漏。
+- 外部错误均有稳定错误码与 `retryable`。
 - 日志不含密钥、完整提示词或受限正文。

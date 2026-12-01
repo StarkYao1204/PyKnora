@@ -16,21 +16,25 @@
 
 ### Changed
 
-- **2026-12-01 · 对齐《P0 系统架构》定稿**
-  - 文档解析选型修正：PDF → **PDFium（`pypdfium2`）**；HTML/网页 → **Trafilatura**；DOCX → `python-docx`。
-  - 三角色命名统一为 `workspace_admin` / `content_contributor` / `knowledge_user`（原 Owner/Admin/Member 作废）。
-  - 文档**用户可见状态**收敛为四态：`queued` / `parsing` / `completed` / `failed`。
-  - 运行终态补齐为四态：`COMPLETED` / `CANCELLED` / `FAILED` / `TIMEOUT`。
-  - 取消验收口径统一为 **1 秒内停止新增**（`AC-09.1/09.2`，原 2 秒作废）。
-  - 表名对齐架构实体：`workspace_model_configs`、`execution_audits`、`workspace_members`、`ingestion_jobs`、`document_chunks`、`source_archives`、`chat_messages`。
-  - 越权口径：直接读取异工作区资源返回 **403**（`AC-01.3`），本租户内不存在才 404。
-  - 端口方法名对齐：`stream_chat` / `embed_texts` / `rerank` / `probe` / `hybrid_search`。
-  - `docs/architecture/overview.md` 收录系统架构全文；`module-map.md`、`data-ownership.md` 按 M1–M8 与实体重写。
-  - 根 `README.md` 增补技术栈、七项上线门槛、角色与关键状态。
+- **2026-12-01 · 按《01-统一接口契约》《02-统一数据与字段规范》回正文档口径**
+  - 角色枚举统一：`WORKSPACE_ADMIN` / `CONTRIBUTOR` / `KNOWLEDGE_USER`（简称 ADM/CON/USE）；库授权 `READ/WRITE/MANAGE`。
+  - 文档版本状态统一为 `VersionStatus = QUEUED / PARSING / READY / FAILED`；任务状态 `JobStatus` 单独定义。
+  - 运行终态统一为 `RunStatus = RUNNING / COMPLETED / CANCELLED / FAILED / TIMEOUT`。
+  - 审核结论统一为 `ReviewVerdict = PASS / FALLBACK / SKIP_BLANK / REJECT`；补充原因码。
+  - 错误码统一为 `UPPER_SNAKE_CASE`（如 `KB_NAME_CONFLICT`、`CONFIRMATION_STALE`、`FILE_TOO_LARGE`），错误包络 `{error, request_id}`。
+  - 基础路径统一为 `/api/v1`；`W/K/S` 路由缩写；`202` 异步登记语义。
+  - 取消接口统一为 `POST S/runs/{run_id}/cancellation`（RUNNING 202 / 已终态 200）。
+  - SSE 事件统一：`run.started` / `answer.delta` / `answer.citation` / `run.error` / `run.finished`；新增 `answer_kind`。
+  - 端口统一为 01 §5 的 12 个：新增 `KnowledgeScopePort`，移除 `IngestTaskPort`（任务经 `JobPayloadV1`）；`ContentReader`、`ContentMaintenance` 保留。
+  - 端口方法统一：`PageQualityPort.review_ocr/review_vision`、`VisionPort.recognize`、`IndexWritePort.upsert_pending/delete_version`、`RetrievalPort.hybrid_search`。
+  - 表名回正：`model_configs`、`audit_events`、`ingestion_jobs/attempts`、`page_quality_records`、`deletion_jobs`、`migration_mappings`、`search_entries`。
+  - 文件上限统一为 30,000,000 字节。
+  - 根 `README.md`、`docs/api/*`、四域 `MODULE.md`、16 个切片 README、8 个场景 README 同步更新。
 
 ### Fixed
 
 - 根 `README.md` 的启动命令由不存在的 `make dev-api` 改为 `scripts/dev-api.ps1`。
+- `platform/MODULE.md` 迁移号段笔误。
 
 ## 契约版本
 

@@ -25,20 +25,11 @@ SEED_VERSION_ID = "10000000-0000-4000-8000-000000000041"
 # 固定文档内容（TXT，含多行，便于验证行号锚点）
 SEED_TXT_FILENAME = "policy.txt"
 SEED_TXT_CONTENT = (
-    "一线城市住宿费标准\n"
-    "北京：500 元/晚\n"
-    "上海：480 元/晚\n"
-    "广州：420 元/晚\n"
+    "一线城市住宿费标准\n北京：500 元/晚\n上海：480 元/晚\n广州：420 元/晚\n"
 )
 
 SEED_MD_FILENAME = "handbook.md"
-SEED_MD_CONTENT = (
-    "# 差旅手册\n"
-    "\n"
-    "## 住宿\n"
-    "\n"
-    "一线城市住宿费标准见政策文件。\n"
-)
+SEED_MD_CONTENT = "# 差旅手册\n\n## 住宿\n\n一线城市住宿费标准见政策文件。\n"
 
 
 @dataclass(frozen=True)

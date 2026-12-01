@@ -9,13 +9,14 @@ wheels/
 # Virtual environments
 .venv
 
-
-.vscode/
-
+# Environment variables
 .env
 
-# Personal planning, design, and worklog docs (Role D)
-Yao/
+# IDE
+.idea/
+.vscode/
+*.swp
 
-
-
+# OS
+.DS_Store
+Thumbs.db

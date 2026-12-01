@@ -6,6 +6,7 @@ finish 用条件更新（WHERE status=RUNNING）保证并发下只有一次终�
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -21,7 +22,15 @@ from pyknora.contracts.errors import FailureView
 from pyknora.contracts.runtime import AuditEventInput, RunOutcome, RunStartSpec, RunView
 from pyknora.platform.runtime_control.models import AuditEvent, Run
 from pyknora.shared.db.transaction import Transaction
-from pyknora.shared.web.errors import invalid_state, not_found
+from pyknora.shared.web.errors import invalid_request, invalid_state, not_found
+
+_AUDIT_ACTION_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
+
+
+def _validate_audit_action(action: str) -> None:
+    """审计动作按 UPPER_SNAKE_CASE 白名单校验，防止塞入任意文本或敏感数据。"""
+    if not _AUDIT_ACTION_PATTERN.fullmatch(action):
+        raise invalid_request("审计动作标识不合法。")
 
 
 class RunAdapter:
@@ -101,6 +110,7 @@ class RunAdapter:
             return result.rowcount > 0
 
     async def audit(self, event: AuditEventInput, tx: Transaction | None = None) -> None:
+        _validate_audit_action(event.action)
         async with self._session(tx) as session:
             audit = AuditEvent(
                 audit_id=uuid.uuid4(),

@@ -16,6 +16,8 @@ from pyknora.platform.adapters.authz import AuthzAdapter
 from pyknora.platform.adapters.model_config import ModelConfigAdapter
 from pyknora.platform.adapters.run import RunAdapter
 from pyknora.platform.identity.service import IdentityService
+from pyknora.platform.model_config.service import ModelConfigService
+from pyknora.platform.runtime_control.service import RuntimeControlService
 from pyknora.platform.tenancy.service import TenancyService
 from pyknora.settings import Settings
 from pyknora.shared.db.engine import make_engine, make_session_factory
@@ -35,6 +37,8 @@ class Container:
     run: RunPort
     identity: IdentityService
     tenancy: TenancyService
+    model_config_service: ModelConfigService
+    runtime_control: RuntimeControlService
 
 
 def _verify_production_settings(settings: Settings) -> None:
@@ -71,4 +75,8 @@ def build_container(settings: Settings) -> Container:
         run=RunAdapter(session_factory),
         identity=IdentityService(session_factory, settings.session_ttl_seconds),
         tenancy=TenancyService(session_factory, authz),
+        model_config_service=ModelConfigService(
+            session_factory, master_key, settings.master_key_version
+        ),
+        runtime_control=RuntimeControlService(session_factory),
     )

@@ -17,6 +17,8 @@ from pyknora.contracts.auth import AuthContext, AuthPrincipal
 from pyknora.contracts.enums import Role
 from pyknora.contracts.ports import AuthzPort
 from pyknora.platform.identity.service import IdentityService
+from pyknora.platform.model_config.service import ModelConfigService
+from pyknora.platform.runtime_control.service import RuntimeControlService
 from pyknora.platform.tenancy.service import TenancyService
 from pyknora.settings import Settings
 from pyknora.shared.security.csrf import csrf_tokens_equal
@@ -38,6 +40,14 @@ def get_authz(request: Request) -> AuthzPort:
 
 def get_tenancy(request: Request) -> TenancyService:
     return request.app.state.container.tenancy
+
+
+def get_model_config(request: Request) -> ModelConfigService:
+    return request.app.state.container.model_config_service
+
+
+def get_runtime_control(request: Request) -> RuntimeControlService:
+    return request.app.state.container.runtime_control
 
 
 async def current_principal(

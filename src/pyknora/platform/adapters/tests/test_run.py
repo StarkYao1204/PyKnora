@@ -7,9 +7,9 @@ import uuid
 import pytest
 
 from pyknora.contracts.auth import AuthContext
-from pyknora.contracts.enums import ActorType, RunKind, RunStatus
+from pyknora.contracts.enums import ActorType, AuditOutcome, RunKind, RunStatus
 from pyknora.contracts.errors import DomainError
-from pyknora.contracts.runtime import RunOutcome, RunStartSpec
+from pyknora.contracts.runtime import AuditEventInput, RunOutcome, RunStartSpec
 
 
 def _ctx() -> AuthContext:
@@ -58,3 +58,27 @@ async def test_cancel_requested_records_intent(run_port) -> None:
     ctx = _ctx()
     started = await run_port.start(RunStartSpec(context=ctx, kind=RunKind.INGEST))
     assert await run_port.cancel_requested(ctx, started.run_id) is True
+
+
+async def test_audit_accepts_valid_action(run_port) -> None:
+    ctx = _ctx()
+    event = AuditEventInput(
+        context=ctx,
+        action="MEMBER_ADDED",
+        outcome=AuditOutcome.SUCCESS,
+        target_type="MEMBER",
+    )
+    await run_port.audit(event)  # 合法动作不抛异常
+
+
+async def test_audit_rejects_invalid_action(run_port) -> None:
+    ctx = _ctx()
+    event = AuditEventInput(
+        context=ctx,
+        action="some sensitive text with spaces",
+        outcome=AuditOutcome.SUCCESS,
+        target_type="MEMBER",
+    )
+    with pytest.raises(DomainError) as exc:
+        await run_port.audit(event)
+    assert exc.value.code == "INVALID_REQUEST"

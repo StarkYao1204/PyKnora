@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     session_cookie_samesite: str = "Lax"
     session_cookie_path: str = "/"
     csrf_header_name: str = "X-CSRF-Token"
+    session_ttl_seconds: int = 86400
+    csrf_cookie_name: str = "__Host-pyknora_csrf"
     master_key_version: int = 1
     master_key: str = ""
     original_volume_path: str = "./var/originals"

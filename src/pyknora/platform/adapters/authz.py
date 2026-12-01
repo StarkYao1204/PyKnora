@@ -21,6 +21,8 @@ from pyknora.contracts.auth import (
     KbGrantView,
 )
 from pyknora.contracts.enums import ActorType, GrantLevel, Role
+from pyknora.platform.identity.models import AuthSession
+from pyknora.platform.identity.repository import session_is_active, utc_now
 from pyknora.platform.tenancy.models import KbAccess, Workspace, WorkspaceMember
 from pyknora.shared.db.transaction import Transaction
 from pyknora.shared.web.errors import forbidden
@@ -70,6 +72,14 @@ class AuthzAdapter:
         self, principal: AuthPrincipal, workspace_id: uuid.UUID, request_id: uuid.UUID
     ) -> AuthContext:
         async with self._session_factory() as session:
+            if principal.auth_session_id is not None:
+                auth_session = await session.get(AuthSession, principal.auth_session_id)
+                if (
+                    auth_session is None
+                    or auth_session.user_id != principal.user_id
+                    or not session_is_active(auth_session, utc_now())
+                ):
+                    raise forbidden()
             workspace = await session.get(Workspace, workspace_id)
             if workspace is None or workspace.deleted_at is not None:
                 raise forbidden()

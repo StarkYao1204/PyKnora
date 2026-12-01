@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
 
 import pytest
 
 from pyknora.contracts.auth import AuthContext, AuthPrincipal
 from pyknora.contracts.enums import ActorType, GrantLevel, Role
 from pyknora.contracts.errors import DomainError
-from pyknora.platform.identity.models import User
+from pyknora.platform.identity.models import AuthSession, User
+from pyknora.platform.identity.repository import utc_now
 from pyknora.platform.tenancy.models import KbAccess, Workspace, WorkspaceMember
 
 
@@ -31,6 +33,21 @@ async def _seed(session_factory, *, role: str, level: str | None = None):
     return user_id, ws_id, kb_id
 
 
+async def _add_session(session_factory, user_id: uuid.UUID) -> uuid.UUID:
+    session_id = uuid.uuid4()
+    async with session_factory() as session:
+        session.add(
+            AuthSession(
+                auth_session_id=session_id,
+                user_id=user_id,
+                token_hash="a" * 64,
+                expires_at=utc_now() + timedelta(hours=1),
+            )
+        )
+        await session.commit()
+    return session_id
+
+
 def _ctx(user_id: uuid.UUID, ws_id: uuid.UUID, role: Role) -> AuthContext:
     return AuthContext(
         request_id=uuid.uuid4(),
@@ -44,14 +61,26 @@ def _ctx(user_id: uuid.UUID, ws_id: uuid.UUID, role: Role) -> AuthContext:
 
 async def test_resolve_returns_role(session_factory, authz) -> None:
     user_id, ws_id, _ = await _seed(session_factory, role="CONTRIBUTOR")
-    principal = AuthPrincipal(user_id=user_id, auth_session_id=uuid.uuid4())
+    session_id = await _add_session(session_factory, user_id)
+    principal = AuthPrincipal(user_id=user_id, auth_session_id=session_id)
     ctx = await authz.resolve(principal, ws_id, uuid.uuid4())
     assert ctx.role == Role.CONTRIBUTOR
     assert ctx.workspace_id == ws_id
 
 
+async def test_resolve_invalid_session_forbidden(session_factory, authz) -> None:
+    user_id, ws_id, _ = await _seed(session_factory, role="CONTRIBUTOR")
+    principal = AuthPrincipal(user_id=user_id, auth_session_id=uuid.uuid4())
+    with pytest.raises(DomainError) as exc:
+        await authz.resolve(principal, ws_id, uuid.uuid4())
+    assert exc.value.code == "FORBIDDEN"
+
+
 async def test_resolve_non_member_forbidden(session_factory, authz) -> None:
-    principal = AuthPrincipal(user_id=uuid.uuid4(), auth_session_id=uuid.uuid4())
+    user_id, _, _ = await _seed(session_factory, role="CONTRIBUTOR")
+    session_id = await _add_session(session_factory, user_id)
+    principal = AuthPrincipal(user_id=user_id, auth_session_id=session_id)
+    # 有有效会话，但访问非成员租户 → 403 且不泄露资源存在性
     with pytest.raises(DomainError) as exc:
         await authz.resolve(principal, uuid.uuid4(), uuid.uuid4())
     assert exc.value.code == "FORBIDDEN"

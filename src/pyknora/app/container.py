@@ -15,6 +15,8 @@ from pyknora.contracts.ports import AuthzPort, ModelConfigPort, RunPort
 from pyknora.platform.adapters.authz import AuthzAdapter
 from pyknora.platform.adapters.model_config import ModelConfigAdapter
 from pyknora.platform.adapters.run import RunAdapter
+from pyknora.platform.identity.service import IdentityService
+from pyknora.platform.tenancy.service import TenancyService
 from pyknora.settings import Settings
 from pyknora.shared.db.engine import make_engine, make_session_factory
 from pyknora.shared.security.envelope import derive_master_key
@@ -31,6 +33,8 @@ class Container:
     authz: AuthzPort
     model_config: ModelConfigPort
     run: RunPort
+    identity: IdentityService
+    tenancy: TenancyService
 
 
 def _verify_production_settings(settings: Settings) -> None:
@@ -57,11 +61,14 @@ def build_container(settings: Settings) -> Container:
         _DEV_MASTER_KEY if settings.app_env != "production" else ""
     )
     master_key = derive_master_key(master_key_raw)
+    authz = AuthzAdapter(session_factory)
     return Container(
         settings=settings,
         engine=engine,
         session_factory=session_factory,
-        authz=AuthzAdapter(session_factory),
+        authz=authz,
         model_config=ModelConfigAdapter(session_factory, master_key),
         run=RunAdapter(session_factory),
+        identity=IdentityService(session_factory, settings.session_ttl_seconds),
+        tenancy=TenancyService(session_factory, authz),
     )

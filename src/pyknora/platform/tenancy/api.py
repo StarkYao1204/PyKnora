@@ -1,6 +1,154 @@
-"""/workspaces、成员与 grants。
+"""/workspaces、成员与 grants 的 HTTP 控制器。
 
-状态：骨架占位，待实现。
+W = /workspaces/{workspace_id}，K = W/knowledge-bases/{kb_id}；成员与库授权
+变更入口要求 WORKSPACE_ADMIN 并校验 CSRF。
 """
 
 from __future__ import annotations
+
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Request
+
+from pyknora.app.dependencies import (
+    current_context,
+    current_principal,
+    get_tenancy,
+    page_params,
+    require_admin,
+    require_csrf,
+)
+from pyknora.app.request_context import request_id_of
+from pyknora.contracts.auth import (
+    AuthContext,
+    AuthPrincipal,
+    KbGrantInput,
+    KbGrantView,
+    MemberInput,
+    MemberView,
+    RolePatch,
+    WorkspaceView,
+)
+from pyknora.contracts.common import Ack, ApiResponse, Page
+from pyknora.platform.tenancy.service import TenancyService
+from pyknora.shared.web.pagination import PageRequest
+
+router = APIRouter(prefix="/workspaces", tags=["workspaces"])
+
+
+@router.get("", response_model=ApiResponse[Page[WorkspaceView]])
+async def list_workspaces(
+    request: Request,
+    principal: Annotated[AuthPrincipal, Depends(current_principal)],
+    tenancy: Annotated[TenancyService, Depends(get_tenancy)],
+    page: Annotated[PageRequest, Depends(page_params)],
+) -> ApiResponse[Page[WorkspaceView]]:
+    result = await tenancy.list_workspaces(principal, page.limit, page.cursor)
+    return ApiResponse(data=result, request_id=request_id_of(request))
+
+
+@router.get("/{workspace_id}", response_model=ApiResponse[WorkspaceView])
+async def get_workspace(
+    request: Request,
+    ctx: Annotated[AuthContext, Depends(current_context)],
+    tenancy: Annotated[TenancyService, Depends(get_tenancy)],
+) -> ApiResponse[WorkspaceView]:
+    result = await tenancy.get_workspace(ctx)
+    return ApiResponse(data=result, request_id=request_id_of(request))
+
+
+@router.get("/{workspace_id}/members", response_model=ApiResponse[Page[MemberView]])
+async def list_members(
+    request: Request,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+    tenancy: Annotated[TenancyService, Depends(get_tenancy)],
+    page: Annotated[PageRequest, Depends(page_params)],
+) -> ApiResponse[Page[MemberView]]:
+    result = await tenancy.list_members(ctx, page.limit, page.cursor)
+    return ApiResponse(data=result, request_id=request_id_of(request))
+
+
+@router.post("/{workspace_id}/members", response_model=ApiResponse[MemberView], status_code=201)
+async def add_member(
+    request: Request,
+    body: MemberInput,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+    tenancy: Annotated[TenancyService, Depends(get_tenancy)],
+    _: Annotated[None, Depends(require_csrf)],
+) -> ApiResponse[MemberView]:
+    result = await tenancy.add_member(ctx, body)
+    return ApiResponse(data=result, request_id=request_id_of(request))
+
+
+@router.patch("/{workspace_id}/members/{user_id}", response_model=ApiResponse[MemberView])
+async def patch_member(
+    request: Request,
+    user_id: uuid.UUID,
+    body: RolePatch,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+    tenancy: Annotated[TenancyService, Depends(get_tenancy)],
+    _: Annotated[None, Depends(require_csrf)],
+) -> ApiResponse[MemberView]:
+    result = await tenancy.patch_member(ctx, user_id, body)
+    return ApiResponse(data=result, request_id=request_id_of(request))
+
+
+@router.delete("/{workspace_id}/members/{user_id}", response_model=ApiResponse[Ack])
+async def remove_member(
+    request: Request,
+    user_id: uuid.UUID,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+    tenancy: Annotated[TenancyService, Depends(get_tenancy)],
+    _: Annotated[None, Depends(require_csrf)],
+) -> ApiResponse[Ack]:
+    await tenancy.remove_member(ctx, user_id)
+    return ApiResponse(data=Ack(), request_id=request_id_of(request))
+
+
+@router.get(
+    "/{workspace_id}/knowledge-bases/{kb_id}/grants",
+    response_model=ApiResponse[Page[KbGrantView]],
+)
+async def list_grants(
+    request: Request,
+    kb_id: uuid.UUID,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+    tenancy: Annotated[TenancyService, Depends(get_tenancy)],
+    page: Annotated[PageRequest, Depends(page_params)],
+) -> ApiResponse[Page[KbGrantView]]:
+    result = await tenancy.list_grants(ctx, kb_id, page.limit, page.cursor)
+    return ApiResponse(data=result, request_id=request_id_of(request))
+
+
+@router.put(
+    "/{workspace_id}/knowledge-bases/{kb_id}/grants/{user_id}",
+    response_model=ApiResponse[KbGrantView],
+)
+async def put_grant(
+    request: Request,
+    kb_id: uuid.UUID,
+    user_id: uuid.UUID,
+    body: KbGrantInput,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+    tenancy: Annotated[TenancyService, Depends(get_tenancy)],
+    _: Annotated[None, Depends(require_csrf)],
+) -> ApiResponse[KbGrantView]:
+    result = await tenancy.put_grant(ctx, kb_id, user_id, body)
+    return ApiResponse(data=result, request_id=request_id_of(request))
+
+
+@router.delete(
+    "/{workspace_id}/knowledge-bases/{kb_id}/grants/{user_id}",
+    response_model=ApiResponse[Ack],
+)
+async def delete_grant(
+    request: Request,
+    kb_id: uuid.UUID,
+    user_id: uuid.UUID,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+    tenancy: Annotated[TenancyService, Depends(get_tenancy)],
+    _: Annotated[None, Depends(require_csrf)],
+) -> ApiResponse[Ack]:
+    await tenancy.delete_grant(ctx, kb_id, user_id)
+    return ApiResponse(data=Ack(), request_id=request_id_of(request))

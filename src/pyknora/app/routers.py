@@ -8,6 +8,10 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from pyknora.app.health import router as health_router
+from pyknora.platform.identity.api import router as identity_router
+from pyknora.platform.tenancy.api import router as tenancy_router
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(health_router)
+api_router.include_router(identity_router)
+api_router.include_router(tenancy_router)

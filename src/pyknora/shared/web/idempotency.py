@@ -1,0 +1,6 @@
+"""幂等键与请求指纹。
+
+状态：骨架占位，待实现。
+"""
+
+from __future__ import annotations

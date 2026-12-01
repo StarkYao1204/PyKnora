@@ -19,8 +19,8 @@ from typing import Optional
 
 from pyknora.contracts.enums import SourceType, VersionStatus
 
-from .models import Document, DocumentVersion
-from .repository import DocumentRepository
+from .models import Document, DocumentVersion, SourceArchive
+from .repository import DocumentRepository, SourceArchiveRepository
 
 
 class DocumentNotFoundError(Exception):
@@ -29,6 +29,10 @@ class DocumentNotFoundError(Exception):
 
 class VersionNotFoundError(Exception):
     """版本不存在（对应 404 / 410）。"""
+
+
+class SourceArchiveNotFoundError(Exception):
+    """来源归档不存在（对应 404 NOT_FOUND）。"""
 
 
 @dataclass(frozen=True)
@@ -145,3 +149,58 @@ class DocumentService:
     def _next_version_no(self, doc: Document) -> int:
         versions = self._repo.list_versions(doc.document_id)
         return (versions[-1].version_no + 1) if versions else 1
+
+
+class SourceArchiveService:
+    """来源归档服务（S-B3）。
+
+    每条归档强绑定一个 version_id；登记时校验版本存在，避免孤儿归档。
+    本服务独立于 DocumentService，仅依赖 SourceArchiveRepository。
+    """
+
+    def __init__(self, repo: SourceArchiveRepository) -> None:
+        self._repo = repo
+
+    def register(
+        self,
+        workspace_id: str,
+        kb_id: str,
+        document_id: str,
+        version_id: str,
+        source_archive_id: str,
+        storage_key: str,
+        filename: str,
+        media_type: str = "",
+        size_bytes: int = 0,
+        sha256: str = "",
+    ) -> SourceArchive:
+        """登记一条来源归档，返回归档记录。
+
+        按 version_id upsert：同一版本重复登记会覆盖（保持「每版一条」）。
+        """
+        archive = SourceArchive(
+            workspace_id=workspace_id,
+            kb_id=kb_id,
+            document_id=document_id,
+            version_id=version_id,
+            source_archive_id=source_archive_id,
+            storage_key=storage_key,
+            filename=filename,
+            media_type=media_type,
+            size_bytes=size_bytes,
+            sha256=sha256,
+        )
+        self._repo.save(archive)
+        return archive
+
+    def get_by_version(
+        self,
+        workspace_id: str,
+        kb_id: str,
+        version_id: str,
+    ) -> SourceArchive:
+        """按版本取来源归档（不存在抛 SourceArchiveNotFoundError）。"""
+        archive = self._repo.get_by_version(workspace_id, kb_id, version_id)
+        if archive is None:
+            raise SourceArchiveNotFoundError(version_id)
+        return archive

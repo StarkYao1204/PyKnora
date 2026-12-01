@@ -47,6 +47,19 @@
 
 > S-B2 内存 `InMemoryDocumentRepository` 仅用于 Fake 开发自测；不持久化、不支持多 Worker 共享数据。后续接入 `shared/db` 时新增 `PostgreSQLDocumentRepository`，遵守同一套 `DocumentRepository` Protocol，service / api 无改动。
 
+### 4.2 S-B3 来源归档说明
+
+> S-B3 在 `documents` 切片内实现来源归档（`SourceArchive`），不新建独立目录。
+> 归档**强绑定 `version_id`**：每个文档版本对应一条独立归档记录，不绑定在文档主记录上，
+> 以支撑「每版来源可查、哈希一致」。当前仅登记文件来源（文件名/大小/`sha256`/时间），
+> URL/许可字段按方案甲**本期不新增**，严格对齐 S-B1 已冻结的 `SourceArchiveView` DTO，
+> 后续扩展时向后兼容新增。
+
+### 4.3 S-B2 待跟进台账（非阻塞，不现在处理）
+
+> 1. **LF/CRLF 换行警告**：提交时提示 `test_document_lifecycle.py` 的 LF 将被替换为 CRLF。属仓库底座问题（`.gitattributes` 未统一换行，规范 §12 要求统一 LF），应由底座（A-01/D-01）统一修复。**当前不阻塞、不改动、不卡点**，底座统一修复后消除换行噪音。
+> 2. **api 穿透私有属性**：`DocumentApi` 内部通过 `self._service._repo` 访问私有属性获取版本列表，属临时便捷写法。**后续接入真实 DB、或 S-B 整体评审前**，在 `service` 增加公开查询方法（如 `list_versions(...)`），api 改调用 service 公开接口，不再穿透私有属性。
+
 ## 5. 单元测试
 
 ```powershell

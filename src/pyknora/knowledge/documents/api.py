@@ -15,10 +15,10 @@ from __future__ import annotations
 from typing import Optional
 
 from pyknora.contracts.enums import VersionStatus
-from pyknora.contracts.knowledge import DocumentView, IngestionJobView
+from pyknora.contracts.knowledge import DocumentView, IngestionJobView, SourceArchiveView
 
 from .repository import DocumentRepository
-from .service import DocumentNotFoundError, DocumentService
+from .service import DocumentNotFoundError, DocumentService, SourceArchiveService
 
 
 class NameConflictError(Exception):
@@ -90,3 +90,41 @@ class DocumentApi:
         versions = self._service._repo.list_versions(document_id)
         latest_status = versions[-1].status if versions else VersionStatus.QUEUED
         return to_document_view(doc, latest_status, None)
+
+
+def to_source_archive_view(archive: object) -> SourceArchiveView:
+    """把领域 SourceArchive 映射为公开 SourceArchiveView。
+
+    注意：不返回 storage_key 之外的主机路径，storage_key 本身是内部不透明键，
+    按契约保留（真实文件流由受控下载接口单独提供）。
+    """
+    a = archive  # type: ignore[assignment]
+    return SourceArchiveView(
+        workspace_id=a.workspace_id,
+        kb_id=a.kb_id,
+        document_id=a.document_id,
+        version_id=a.version_id,
+        source_archive_id=a.source_archive_id,
+        storage_key=a.storage_key,
+        filename=a.filename,
+        media_type=a.media_type,
+        size_bytes=a.size_bytes,
+        sha256=a.sha256,
+    )
+
+
+class SourceArchiveApi:
+    """来源归档接口层（S-B3）。"""
+
+    def __init__(self, service: SourceArchiveService) -> None:
+        self._service = service
+
+    def get_source(
+        self,
+        workspace_id: str,
+        kb_id: str,
+        version_id: str,
+    ) -> SourceArchiveView:
+        """按版本返回来源归档元数据（对应 GET K/documents/{id}/source 的元数据语义）。"""
+        archive = self._service.get_by_version(workspace_id, kb_id, version_id)
+        return to_source_archive_view(archive)

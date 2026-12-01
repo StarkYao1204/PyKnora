@@ -55,3 +55,32 @@ class DocumentVersion:
     created_at: str = ""
     published_at: Optional[str] = None
     failure: Optional[dict] = field(default=None)
+
+
+@dataclass
+class SourceArchive:
+    """来源归档（字段规范 §3.4 `source_archives` + 精简计划 §2）。
+
+    强绑定 `version_id`：一份文档的**每一个版本**都对应一条独立的来源归档记录，
+    因此「每版来源可查、哈希一致」成立。不绑定在文档主记录（document）上，
+    也不以 document_id 作为归档的唯一关联键。
+
+    - storage_key 是内部不透明键，禁止返回主机路径（对外走 SourceArchiveView）。
+    - media_type 记录登记时的声明类型；size_bytes 记录原始字节数。
+    - sha256 用于哈希一致性核对（真实文件哈希在接存储卷时补齐）。
+
+    转 Pydantic/SQLAlchemy：size_bytes >= 0；sha256 为 64 位小写十六进制；
+    version_id 关联 document_versions.version_id（同域外键）。
+    """
+
+    workspace_id: str
+    kb_id: str
+    document_id: str
+    version_id: str
+    source_archive_id: str
+    storage_key: str
+    filename: str
+    media_type: str = ""
+    size_bytes: int = 0
+    sha256: str = ""
+    created_at: str = ""

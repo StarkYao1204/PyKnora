@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Optional, Protocol
 
-from .models import Document, DocumentVersion
+from .models import Document, DocumentVersion, SourceArchive
 
 
 class DocumentRepository(Protocol):
@@ -57,12 +57,32 @@ class DocumentRepository(Protocol):
         ...
 
 
+class SourceArchiveRepository(Protocol):
+    """来源归档的持久化接口。
+
+    归档按 version_id 强绑定：同一 version_id 只对应一条归档记录。
+    service 依赖本接口，后续换 PostgreSQL 实现时契约不变。
+    """
+
+    def get_by_version(self, workspace_id: str, kb_id: str, version_id: str) -> Optional[SourceArchive]:
+        """按租户 + 库 + 版本取来源归档（不存在返回 None）。"""
+        ...
+
+    def save(self, archive: SourceArchive) -> None:
+        """写入/覆盖来源归档（按 version_id upsert）。"""
+        ...
+
+
 class InMemoryDocumentRepository:
-    """内存 Fake 实现（仅自测，不持久化）。"""
+    """内存 Fake 实现（仅自测，不持久化）。
+
+    S-B2 提供文档/版本读写；S-B3 扩展来源归档读写。
+    """
 
     def __init__(self) -> None:
         self._documents: dict[str, Document] = {}
         self._versions: dict[str, list[DocumentVersion]] = {}
+        self._archives: dict[str, SourceArchive] = {}
 
     def get_document(self, workspace_id: str, kb_id: str, document_id: str) -> Optional[Document]:
         doc = self._documents.get(document_id)
@@ -111,6 +131,17 @@ class InMemoryDocumentRepository:
         doc = self._documents.get(document_id)
         if doc is not None:
             doc.active_version_id = version_id
+
+    def get_by_version(self, workspace_id: str, kb_id: str, version_id: str) -> Optional[SourceArchive]:
+        archive = self._archives.get(version_id)
+        if archive is None:
+            return None
+        if archive.workspace_id != workspace_id or archive.kb_id != kb_id:
+            return None  # 租户隔离：跨租户视为不存在
+        return archive
+
+    def save(self, archive: SourceArchive) -> None:
+        self._archives[archive.version_id] = archive
 
     def _latest_version(self, document_id: str) -> Optional[DocumentVersion]:
         versions = self.list_versions(document_id)

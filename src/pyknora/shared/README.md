@@ -58,7 +58,7 @@ uv run pytest src/pyknora/shared
 
 | 阶段 | 内容 |
 | --- | --- |
-| D01–D03 | `testing`（时钟、工厂、Fake 基类）、`db`（Base/引擎）、`security` 骨架 |
-| D04–D11 | 各域按需补齐 `web`（分页/幂等/错误映射）、`storage`、`observability` |
-| D12–D24 | 联调期只做缺陷修复与性能参数调整（连接池、日志采样） |
-| D25–D27 | 冻结 API；发布候选版本只允许修复性变更 |
+| 阶段 1 | `testing`（时钟、工厂、Fake 基类）、`db`（Base/引擎）、`security` 骨架 |
+| 阶段 2 | 各域按需补齐 `web`（分页/幂等/错误映射）、`storage`、`observability` |
+| 阶段 3–4 | 联调期只做缺陷修复与性能参数调整（连接池、日志采样） |
+| 阶段 5 | 冻结 API；发布候选版本只允许修复性变更 |

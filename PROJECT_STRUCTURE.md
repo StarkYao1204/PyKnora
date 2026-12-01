@@ -49,7 +49,7 @@ pyknora/
 │       │   ├── runtime.py                      # 执行预算、运行终态、取消信号、审计事件
 │       │   ├── knowledge.py                    # 知识库、文档版本、任务、URL、SourceRef/Locator
 │       │   ├── qa.py                           # 会话、消息、检索证据、引用
-│       │   ├── sse.py                          # run.started/delta/citation/error/finished 五类事件
+│       │   ├── sse.py                          # run.started/answer.delta/answer.citation/run.error/run.finished 五类事件
 │       │   ├── quality.py                      # 页输入、识别候选、审核决策、评测报告
 │       │   ├── ports.py                        # 12 个跨域 Protocol 端口
 │       │   └── tests/                          # 契约自测：字段、枚举、端口签名
@@ -118,7 +118,7 @@ pyknora/
 │       │   │   ├── README.md
 │       │   │   ├── api.py                      # /model-configs 与 probe/activation
 │       │   │   ├── service.py                  # 配置版本、探测指纹、启用规则
-│       │   │   ├── repository.py               # workspace_model_configs 读写
+│       │   │   ├── repository.py               # model_configs 读写
 │       │   │   ├── models.py                   # 本切片表定义
 │       │   │   ├── crypto.py                   # 信封加密调用适配
 │       │   │   └── tests/                      # 掩码、无效配置拦截、双租户隔离
@@ -129,7 +129,7 @@ pyknora/
 │       │   │   ├── README.md
 │       │   │   ├── api.py                      # /runs、/audit-events、cancel
 │       │   │   ├── service.py                  # 唯一终态、限额、取消意图
-│       │   │   ├── repository.py               # runs/execution_audits 读写
+│       │   │   ├── repository.py               # runs/audit_events 读写
 │       │   │   ├── models.py                   # 本切片表定义
 │       │   │   ├── cancellation.py             # LISTEN/NOTIFY 与补读
 │       │   │   └── tests/                      # 竞态、丢通知、脱敏
@@ -202,7 +202,7 @@ pyknora/
 │       │   ├── adapters/                       # B 对外提供的端口实现
 │       │   │   ├── content_reader.py           # ContentReader
 │       │   │   ├── content_maintenance.py      # ContentMaintenance
-│       │   │   ├── ingest_task.py              # IngestTaskPort
+│       │   │   ├── ingest_task.py              # 入库任务投递（Procrastinate JobPayloadV1）
 │       │   │   └── tests/                      # 端口契约一致性
 │       │   └── tests/                          # B 域跨切片测试
 │       │       ├── conftest.py
@@ -265,8 +265,8 @@ pyknora/
 │       │   ├── review/                         # OCR 初检与多模态二次复核
 │       │   │   ├── README.md
 │       │   │   ├── policy.py                   # 按文档类型的阈值与版本
-│       │   │   ├── ocr_review.py               # 初检：pass/fallback/skip_blank
-│       │   │   ├── vision_review.py            # 复核：pass/reject
+│       │   │   ├── ocr_review.py               # 初检：PASS/FALLBACK/SKIP_BLANK
+│       │   │   ├── vision_review.py            # 复核：PASS/REJECT
 │       │   │   ├── adapters.py                 # PageQualityPort 实现
 │       │   │   └── tests/                      # 短页、空白、乱码、原页不对应
 │       │   ├── evaluation/                     # 离线评测与发布门禁
@@ -401,6 +401,10 @@ pyknora/
 │   │   ├── rest.md                             # REST 路径与权限总表
 │   │   ├── sse.md                              # SSE 事件与取消语义
 │   │   └── errors.md                           # 错误码与可重试性
+│   ├── contracts/                              # 契约 p0.1 仓库内副本（唯一依据）
+│   │   ├── README.md
+│   │   ├── 01-统一接口契约.md
+│   │   └── 02-统一数据与字段规范.md
 │   └── modules/                                # 各 MODULE.md 的索引页
 │
 ├── .github/
@@ -491,7 +495,7 @@ flowchart LR
 
 | 冻结区 | 位置 | 归属与变更规则 |
 | --- | --- | --- |
-| **契约 DTO / 枚举 / 错误 / 端口** | `src/pyknora/contracts/**` | 四人共管。D01–D03 冻结为 `p0.1`；之后新增优先用可选字段，改名/改形状/改语义必须生产方 + 全部直接调用方评审，并同步更新 Fake、样例和 `tests/contract` |
+| **契约 DTO / 枚举 / 错误 / 端口** | `src/pyknora/contracts/**`、`docs/contracts/**` | 四人共管。契约冻结阶段冻结为 `p0.1`；之后新增优先用可选字段，改名/改形状/改语义必须生产方 + 全部直接调用方评审，并同步更新 Fake、样例和 `tests/contract`。契约文档副本在 `docs/contracts/` |
 | **共享基础设施** | `src/pyknora/shared/**` | A 管 `db/security/web`，D 管 `testing`；只放基础设施，禁止业务规则。变更需 A + D 复核 |
 | **模块清单与边界说明** | `src/pyknora/*/MODULE.md` | 各域负责人维护；端口、任务、测试命令、依赖白名单的权威说明 |
 | **数据库迁移链** | `migrations/**` | A 负责编号与合并；B/C 只提交本域表的迁移；跨域关系由双方复核 |
@@ -554,9 +558,9 @@ flowchart LR
 
 | 冲突点 | 风险 | 规避方式 |
 | --- | --- | --- |
-| `contracts/**` | 四人同时改 DTO，反复返工 | D01–D03 冻结 `p0.1`；之后每次变更走「生产方 + 调用方」双评审；破坏性变更升版本；CI 契约回归作为合并门禁 |
-| `app/container.py`、`app/routers.py`、`worker/tasks.py` | 装配文件成为多人热文件 | 每个域暴露 `register(container)` / `router`；中央文件只在 D03 和集成节点动；CODEOWNERS 指定 A/D 合并 |
-| `migrations/versions/` | 迁移编号冲突、链分叉 | 预分配号段：A `0001–0099`，B `0100–0199`，C `0200–0299`；A 每周合并一次；迁移 PR 必须空库 + 旧数据各跑一次 |
+| `contracts/**` | 四人同时改 DTO，反复返工 | 契约冻结阶段冻结 `p0.1`；之后每次变更走「生产方 + 调用方」双评审；破坏性变更升版本；CI 契约回归作为合并门禁 |
+| `app/container.py`、`app/routers.py`、`worker/tasks.py` | 装配文件成为多人热文件 | 每个域暴露 `register(container)` / `router`；中央文件只在契约冻结阶段与集成节点动；CODEOWNERS 指定 A/D 合并 |
+| `migrations/versions/` | 迁移编号冲突、链分叉 | 预分配号段：A `0001–0099`，B `0100–0199`，C `0200–0299`；A 在每个阶段末合并一次；迁移 PR 必须空库 + 旧数据各跑一次 |
 | `shared/**` | 被当成第二个 `utils/` | 只允许无业务的基础设施；A/D 双人复核；领域特有逻辑必须留在本域 |
 | `test-fixtures/**`、`mocks/**` | 一处改动影响所有域 | D 统一维护并版本化；变更在团队频道公告；场景测试锁定数据版本 |
 | `pyproject.toml` / `uv.lock` | 各人私自加依赖、版本漂移 | A 统一维护；新增依赖在 PR 中注明域与用途；CI 使用锁文件 |
@@ -565,11 +569,11 @@ flowchart LR
 
 ### 5.3 分支与交付节奏
 
-- **主干 + 短分支**：`feat/A-02-tenant-authz`、`feat/B-04-ingest-pipeline`、`feat/C-04-langgraph-qa`、`feat/D-03-quality-rules`；分支生命周期不超过 3 天。
-- **D01–D03**：四人共同冻结 `contracts/`、`devtools/fakes`、`devtools/seeds`、`test-fixtures/tenants`；产出契约版本 `p0.1` 和统一 Mock。
-- **D04–D11**：各域只跑本域单测；跨域依赖全用 Fake；每周一次接口对齐会。
-- **D12–D24**：按场景逐个把 Fake 替换为真实实现；`integration-tests/scenarios` 逐场景点亮。
-- **D25–D27**：D-07 在同一候选版本汇总七项门槛；A/B/C 提交本域复验证据。
+- **主干 + 短分支**：`feat/A-02-tenant-authz`、`feat/B-04-ingest-pipeline`、`feat/C-04-langgraph-qa`、`feat/D-03-quality-rules`；分支在单个阶段内完成并合并。
+- **阶段 1**：四人共同冻结 `contracts/`、`devtools/fakes`、`devtools/seeds`、`test-fixtures/tenants`；产出契约版本 `p0.1` 和统一 Mock。
+- **阶段 2**：各域只跑本域单测；跨域依赖全用 Fake；每个阶段一次接口对齐会。
+- **阶段 3–4**：按场景逐个把 Fake 替换为真实实现；`integration-tests/scenarios` 逐场景点亮。
+- **阶段 5**：D-07 在同一候选版本汇总七项门槛；A/B/C 提交本域复验证据。
 
 ### 5.4 构建产物与依赖清单
 
@@ -590,3 +594,59 @@ flowchart LR
 - [x] 按业务域/功能切片垂直切分，未使用全局 `utils/`、`handlers/` 等技术层目录。
 - [x] 提供 `test-fixtures/`、`mocks/`、`docker-compose.test.yml` 的独立占位。
 - [x] CI 按模块拆分流水线，`contracts` 变化可触发全模块回归。
+
+---
+
+## 7. P0 功能、任务与目录对照
+
+> 依据 PRD v1.5（`FR-001`~`FR-008`、`US-01`~`US-10`、`AC-*`）与 `docs/architecture/overview.md`。
+> 任务号沿用 `A-01`…`D-07`；每项任务的功能点、接口、文件落点与验收证据见团队资料目录《PyKnora_P0_任务拆解与四人开发指南.md》。
+
+| 需求 | 用户可感知能力 | 模块 | 目录 | 负责人 | 任务 | 场景 |
+| --- | --- | --- | --- | --- | --- | --- |
+| FR-001 | 登录、工作区隔离、三角色 | M1 | `platform/identity`、`platform/tenancy` | A（C 协作） | `A-02`、`A-07` | s01 |
+| FR-002 | 工作区独立配置聊天/向量/重排模型 | M2 | `platform/model_config`、`rag/providers` | A + C | `A-03`、`A-05`、`C-02` | s07 |
+| FR-003 | 知识库与文档管理、覆盖更新 | M3 | `knowledge/catalog`、`knowledge/documents` | B | `B-02`、`B-04`、`B-05` | s02 |
+| FR-004 | 五格式上传、OCR、状态与重试 | M4 | `knowledge/ingestion`、`quality/vision`、`quality/review` | B + D | `B-03`、`B-04`、`D-02`、`D-03` | s02、s03 |
+| FR-005 | 单 URL 导入与来源归档 | M4 | `knowledge/url_import` | B | `B-06` | s04 |
+| FR-006 | 混合检索、过滤与来源定位 | M5 | `rag/retrieval` | C | `C-03` | s05 |
+| FR-007 | 多轮流式问答、拒答、引用 | M6 | `rag/qa`、`rag/citations` | C | `C-04`、`C-05` | s05、s06 |
+| FR-008 | 执行上限、取消、运行记录与审计 | M7 | `platform/runtime_control` | A（C 协作） | `A-04`、`C-06` | s06 |
+| 专项 | OCR 降级与二次审核 | M4 | `quality/vision`、`quality/review` | D（B 接入） | `D-02`~`D-04` | s03 |
+| 专项 | WeKnora 存量迁移 | M8 | `knowledge/migration` | B | `B-07` | s08 |
+| 专项 | 离线评测与上线门禁 | M8 | `quality/evaluation` | D | `D-05`、`D-07` | s08 |
+
+**任务 → 主要目录（速查）：**
+
+| 任务 | 主要目录/文件 |
+| --- | --- |
+| `A-01` | `app/`、`shared/db/`、`contracts/`、`docker/`、`scripts/` |
+| `A-02` | `platform/identity/`、`platform/tenancy/`、`platform/adapters/authz.py` |
+| `A-03` | `platform/model_config/`、`platform/adapters/model_config.py` |
+| `A-04` | `platform/runtime_control/`、`platform/adapters/run.py` |
+| `A-05` | `platform/tests/`、`integration-tests/scenarios/s07_*` |
+| `A-06` | `docker/`、`scripts/`、`nginx/` |
+| `A-07` | `platform/tests/`、`integration-tests/scenarios/s01_*`、`s06_*` |
+| `A-08` | `docker/`、`dist/`（证据） |
+| `B-01` | `contracts/knowledge.py`、`contracts/quality.py`、`test-fixtures/` |
+| `B-02` | `knowledge/catalog/`、`knowledge/documents/`、`shared/storage/` |
+| `B-03` | `knowledge/ingestion/parsers/`、`knowledge/ingestion/ocr/` |
+| `B-04` | `knowledge/ingestion/{pipeline,publisher,worker_tasks}.py` |
+| `B-05` | `knowledge/documents/service.py`、`knowledge/catalog/service.py` |
+| `B-06` | `knowledge/url_import/` |
+| `B-07` | `knowledge/migration/` |
+| `B-08` | `test-fixtures/`、`integration-tests/scenarios/` |
+| `C-01` | `contracts/qa.py`、`contracts/sse.py`、`devtools/seeds/chat.py` |
+| `C-02` | `rag/providers/`、`rag/adapters/model_provider.py` |
+| `C-03` | `rag/retrieval/`、`rag/adapters/{retrieval,index_write}.py` |
+| `C-04` | `rag/qa/`、`rag/adapters/chat_scope.py` |
+| `C-05` | `rag/citations/` |
+| `C-06` | `rag/tests/`、`integration-tests/scenarios/{s05,s06}_*` |
+| `C-07` | `dist/`（报告） |
+| `D-01` | `.github/`、`integration-tests/`、`devtools/`、`mocks/` |
+| `D-02` | `quality/vision/` |
+| `D-03` | `quality/review/` |
+| `D-04` | `quality/tests/`、`test-fixtures/documents/`、`mocks/{ocr,vision}/` |
+| `D-05` | `quality/evaluation/`、`scripts/eval.ps1` |
+| `D-06` | `integration-tests/scenarios/` |
+| `D-07` | `dist/eval/`、`.github/workflows/ci-release.yml` |

@@ -56,9 +56,9 @@ uv run pytest src/pyknora/rag/citations/tests
 
 | 阶段 | 内容 |
 | --- | --- |
-| D17 | 绑定写入与预览 |
-| D18 | 四项二次鉴权与失效状态 |
-| D19 | 与 B 的 `get_excerpt` 联调 |
+| 阶段 3 | 绑定写入与预览 |
+| 阶段 3 | 四项二次鉴权与失效状态 |
+| 阶段 3 | 与 B 的 `get_excerpt` 联调 |
 
 ## 7. 验收标准
 

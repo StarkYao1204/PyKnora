@@ -52,10 +52,10 @@ uv run pytest src/pyknora/platform/runtime_control/tests
 
 | 阶段 | 内容 |
 | --- | --- |
-| D12 | 运行记录与四终态、预算字段 |
-| D13 | 取消意图 + `LISTEN/NOTIFY` + 补读 |
-| D14–D15 | 审计与超限；`A-05` 联调 |
-| D12+ | s06 |
+| 阶段 3 | 运行记录与四终态、预算字段 |
+| 阶段 3 | 取消意图 + `LISTEN/NOTIFY` + 补读 |
+| 阶段 3 | 审计与超限；`A-05` 联调 |
+| 阶段 3 起 | s06 |
 
 ## 7. 验收标准
 

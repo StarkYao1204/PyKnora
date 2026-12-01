@@ -54,10 +54,10 @@ uv run pytest src/pyknora/rag/providers/tests
 
 | 阶段 | 内容 |
 | --- | --- |
-| D04 | `stream_chat` 与错误归一 |
-| D05 | `embed_texts` 与维度 |
-| D06 | `rerank` 与标识 |
-| D07 | `probe`（配合 A 的 s07） |
+| 阶段 2 | `stream_chat` 与错误归一 |
+| 阶段 2 | `embed_texts` 与维度 |
+| 阶段 2 | `rerank` 与标识 |
+| 阶段 2 | `probe`（配合 A 的 s07） |
 
 ## 7. 验收标准
 

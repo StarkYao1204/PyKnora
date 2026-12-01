@@ -64,10 +64,10 @@ uv run pytest src/pyknora/platform/tenancy/tests
 
 | 阶段 | 内容 |
 | --- | --- |
-| D04 | 工作区与成员 CRUD |
-| D05 | 三角色与 `AuthzPort` 判定 |
-| D06 | 库级授权与撤权即时生效 |
-| D12+ | s01 真实接入 |
+| 阶段 2 | 工作区与成员 CRUD |
+| 阶段 2 | 三角色与 `AuthzPort` 判定 |
+| 阶段 2 | 库级授权与撤权即时生效 |
+| 阶段 3 起 | s01 真实接入 |
 
 ## 7. 验收标准
 

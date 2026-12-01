@@ -110,7 +110,7 @@ class _ContentReader(Protocol):
     async def active_scope(
         self,
         scope: AuthorizedScope,
-        tx: Any = None,
+        tx: Any,
     ) -> ActiveScope: ...
 
     async def get_excerpt(

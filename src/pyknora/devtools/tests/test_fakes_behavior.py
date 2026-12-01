@@ -260,7 +260,7 @@ async def test_index_write_embedding_retrieval_and_migration_isolation() -> None
     reader.register_active_version(ws_a, kb_a, doc_id, ver_id)
 
     scope = await authz.require_kbs(ctx, [kb_a], GrantLevel.READ)
-    active_scope = await reader.active_scope(scope)
+    active_scope = await reader.active_scope(scope, None)
     hits = await retrieval.hybrid_search(active_scope, "住宿费 500", budget)
     assert len(hits) == 1
     assert hits[0].ref.version_id == ver_id

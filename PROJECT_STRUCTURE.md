@@ -401,6 +401,10 @@ pyknora/
 │   │   ├── rest.md                             # REST 路径与权限总表
 │   │   ├── sse.md                              # SSE 事件与取消语义
 │   │   └── errors.md                           # 错误码与可重试性
+│   ├── contracts/                              # 契约 p0.1 仓库内副本（唯一依据）
+│   │   ├── README.md
+│   │   ├── 01-统一接口契约.md
+│   │   └── 02-统一数据与字段规范.md
 │   └── modules/                                # 各 MODULE.md 的索引页
 │
 ├── .github/
@@ -491,7 +495,7 @@ flowchart LR
 
 | 冻结区 | 位置 | 归属与变更规则 |
 | --- | --- | --- |
-| **契约 DTO / 枚举 / 错误 / 端口** | `src/pyknora/contracts/**` | 四人共管。契约冻结阶段冻结为 `p0.1`；之后新增优先用可选字段，改名/改形状/改语义必须生产方 + 全部直接调用方评审，并同步更新 Fake、样例和 `tests/contract` |
+| **契约 DTO / 枚举 / 错误 / 端口** | `src/pyknora/contracts/**`、`docs/contracts/**` | 四人共管。契约冻结阶段冻结为 `p0.1`；之后新增优先用可选字段，改名/改形状/改语义必须生产方 + 全部直接调用方评审，并同步更新 Fake、样例和 `tests/contract`。契约文档副本在 `docs/contracts/` |
 | **共享基础设施** | `src/pyknora/shared/**` | A 管 `db/security/web`，D 管 `testing`；只放基础设施，禁止业务规则。变更需 A + D 复核 |
 | **模块清单与边界说明** | `src/pyknora/*/MODULE.md` | 各域负责人维护；端口、任务、测试命令、依赖白名单的权威说明 |
 | **数据库迁移链** | `migrations/**` | A 负责编号与合并；B/C 只提交本域表的迁移；跨域关系由双方复核 |

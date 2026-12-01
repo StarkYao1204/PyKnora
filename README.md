@@ -132,6 +132,8 @@ make lint             # ruff + import-linter
 - [docs/architecture/overview.md](docs/architecture/overview.md) —— 系统架构定稿
 - [docs/architecture/module-map.md](docs/architecture/module-map.md) —— M1–M8 映射与端口
 - [docs/architecture/data-ownership.md](docs/architecture/data-ownership.md) —— 表归属与跨域读写
+- [docs/contracts/01-统一接口契约.md](docs/contracts/01-统一接口契约.md) —— 契约 p0.1（唯一依据）
+- [docs/contracts/02-统一数据与字段规范.md](docs/contracts/02-统一数据与字段规范.md) —— 字段、枚举与表结构
 - [docs/api/rest.md](docs/api/rest.md)、[sse.md](docs/api/sse.md)、[errors.md](docs/api/errors.md)
 - [CHANGELOG.md](CHANGELOG.md) —— 契约版本与边界变更
 

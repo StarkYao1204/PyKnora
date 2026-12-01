@@ -59,7 +59,7 @@ class FakeIndexWritePort:
         self,
         attempt: AttemptRef,
         entries: Sequence[SearchEntry],
-        tx: Any = None,
+        tx: Any,
         migration_plan: EmbeddingMigrationPlan | None = None,
     ) -> int:
         del tx
@@ -88,7 +88,7 @@ class FakeIndexWritePort:
     async def delete_version(
         self,
         ref: VersionRef,
-        tx: Any = None,
+        tx: Any,
     ) -> int:
         del tx
         self._faults.maybe_trigger("IndexWritePort", "delete_version")

@@ -31,6 +31,12 @@
   - 文件上限统一为 30,000,000 字节。
   - 根 `README.md`、`docs/api/*`、四域 `MODULE.md`、16 个切片 README、8 个场景 README 同步更新。
 
+- **阶段制文档与 PRD 对齐**
+  - 全部按日编号（`D01`–`D27`）改为阶段 1–5，不绑定日期与钟点。
+  - 根 `README.md` 增加“P0 功能与负责人”表；`PROJECT_STRUCTURE.md` 增加 §7“功能、任务与目录对照”。
+  - 四域 `MODULE.md` 增加“PRD 追踪”表（任务 → `FR/US/AC` → 场景）。
+  - 任务拆解合并进团队资料《PyKnora_P0_任务拆解与四人开发指南》，含 30 张任务卡、AC 验收点清单与文件落点。
+
 ### Fixed
 
 - 根 `README.md` 的启动命令由不存在的 `make dev-api` 改为 `scripts/dev-api.ps1`。

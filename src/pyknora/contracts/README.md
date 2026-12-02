@@ -1,9 +1,10 @@
 # contracts · 跨模块契约
 
-> 契约蓝本：[统一接口契约](../../../docs/contracts/01-统一接口契约.md)与
-> [统一数据与字段规范](../../../docs/contracts/02-统一数据与字段规范.md)。
-> 本目录是它们的代码实现。**注意：实现尚未与蓝本完全对齐**——统一工作按模块
-> 渐进进行（见 [COLLABORATION.md](../../../docs/COLLABORATION.md) §4）。
+> **契约即代码：本目录是接口与数据形状的唯一来源。** 字段、枚举、接口路径与端口
+> 签名由小组在开发过程中商定，讨论结论直接写进对应模块的契约文件（走 PR）；
+> 仓库不维护字段规范文档。`devtools/compat/` 的早期镜像只是参考起点，不构成约束。
+> 详见 [ADR-0002](../../../docs/adr/0002-contract-first.md) 与
+> [COLLABORATION.md](../../../docs/COLLABORATION.md) §4。
 
 ## 1. 规则
 

@@ -1,4 +1,4 @@
-"""Contract DTO mirrors for streamlined scope (aligned with 02-统一数据与字段规范.md)."""
+"""Contract DTO mirrors for streamlined scope (early reference set)."""
 
 from __future__ import annotations
 

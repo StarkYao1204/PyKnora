@@ -87,7 +87,6 @@ make migrate && make seed
 | --- | --- |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 开发说明：结构、模块模板、怎么开发与验证一个模块 |
 | [docs/COLLABORATION.md](docs/COLLABORATION.md) | 代码协作规范：分支、PR、冲突处理、接口统一流程 |
-| [docs/architecture/overview.md](docs/architecture/overview.md) | 系统架构（M1–M8、流程、权限矩阵、验收门槛） |
-| [docs/contracts/01-统一接口契约.md](docs/contracts/01-统一接口契约.md) | 统一接口契约（路径、错误码、端口） |
-| [docs/contracts/02-统一数据与字段规范.md](docs/contracts/02-统一数据与字段规范.md) | 统一数据与字段规范（字段、枚举、表） |
+| [docs/architecture/overview.md](docs/architecture/overview.md) | 系统架构设计参考（M1–M8、流程、权限矩阵、验收门槛） |
+| [src/pyknora/contracts/](src/pyknora/contracts/README.md) | 代码契约：接口与数据形状的**唯一来源**，字段在开发中由小组统一 |
 | [docs/adr/](docs/adr/) | 架构决策记录 |

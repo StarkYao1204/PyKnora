@@ -60,9 +60,8 @@ modules/<name>/
 
 小组商定本期做哪个模块/功能后，先开一次 30–60 分钟的**对齐会**，产出两样东西：
 
-1. `contracts/<模块>.py` 里本期用到的类型与端口（以
-   [统一接口契约](contracts/01-统一接口契约.md)与
-   [字段规范](contracts/02-统一数据与字段规范.md)为蓝本，缺的现场定）；
+1. `contracts/<模块>.py` 里本期用到的类型与端口——**字段名与接口形状在会上现场商定**，
+   仓库没有预置的字段规范，讨论结论直接写进代码契约；
 2. 表结构草案（模块 README 里写一版，定稿落进 `models.py` + 迁移）。
 
 然后按层认领，各写各的文件，天然不冲突：
@@ -120,10 +119,10 @@ CI（`.github/workflows/ci.yml`）对每个 PR 执行同一套检查；提交前
 
 ## 6. devtools 与契约镜像
 
-`devtools/compat/` 里有按《01》《02》整理的契约镜像和 7 个端口的确定性 Fake。
-在小组把某模块的契约**统一**之前，devtools 默认使用镜像（不受主干上
-尚不一致的真实契约影响）；统一完成后把该模块加进
-`devtools/compat/loader.py` 的 `ADOPTED_REAL_MODULES`，删掉对应镜像。
+`devtools/compat/` 里有一份早期整理的契约镜像和 7 个端口的确定性 Fake，
+可作为对齐会讨论的参考起点（不构成约束）。在小组把某模块的契约**统一**之前，
+devtools 默认使用镜像（不受主干上尚不一致的真实契约影响）；统一完成后把该模块
+加进 `devtools/compat/loader.py` 的 `ADOPTED_REAL_MODULES`，删掉对应镜像。
 详见 [COLLABORATION.md](COLLABORATION.md) §4。
 
 ## 7. 旧路径 → 新路径对照（给迁移分支用）

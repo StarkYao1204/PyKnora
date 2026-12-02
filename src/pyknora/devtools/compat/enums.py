@@ -1,4 +1,4 @@
-"""Contract enum mirrors (aligned verbatim with 02-统一数据与字段规范.md)."""
+"""Contract enum mirrors (early reference set; real contracts win once adopted)."""
 
 from __future__ import annotations
 

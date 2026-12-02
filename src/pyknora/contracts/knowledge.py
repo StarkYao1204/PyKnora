@@ -209,3 +209,30 @@ class KbView(BaseModel):
     name: str
     description: str | None = None
     created_at: Time
+
+
+class DocumentView(BaseModel):
+    """逻辑文档视图 DTO；service 层对外只返回此 DTO（不泄露 deleted_at 内部状态）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    document_id: UUID
+    kb_id: UUID
+    workspace_id: UUID
+    title: str
+    source_type: str
+    active_version_id: UUID | None = None
+    created_at: Time
+
+
+class VersionView(BaseModel):
+    """文档版本视图 DTO；status 存 VersionStatus.value 字符串，枚举转换在业务层完成。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version_id: UUID
+    document_id: UUID
+    version_no: int
+    content_sha256: str
+    status: str
+    created_at: Time

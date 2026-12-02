@@ -18,7 +18,7 @@ from pyknora.contracts.enums import ActorType, Role
 from pyknora.contracts.identity import AuthContext
 from pyknora.devtools.fakes.authz import FakeAuthzPort
 from pyknora.modules.knowledge import models as knowledge_models  # noqa: F401
-from pyknora.modules.knowledge.service import KnowledgeService
+from pyknora.modules.knowledge.service import DocumentService, KnowledgeService
 from pyknora.shared.db.base import Base
 
 
@@ -46,6 +46,12 @@ def authz() -> FakeAuthzPort:
 @pytest.fixture
 def service(session_factory, authz) -> KnowledgeService:
     return KnowledgeService(session_factory, authz)
+
+
+@pytest.fixture
+def doc_service(session_factory) -> DocumentService:
+    """DocumentService（文档/版本登记），不依赖 authz。"""
+    return DocumentService(session_factory)
 
 
 def make_ctx(

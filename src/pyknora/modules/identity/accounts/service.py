@@ -16,6 +16,7 @@ from sqlalchemy.orm import sessionmaker
 
 from pyknora.contracts.identity import AuthPrincipal, UserView
 from pyknora.modules.identity.accounts.models import AuthSession
+from pyknora.modules.identity.accounts.rate_limit import LoginRateLimiter
 from pyknora.modules.identity.accounts.repository import (
     AuthSessionRepository,
     UserRepository,
@@ -39,11 +40,13 @@ class IdentityService:
         self,
         session_factory: sessionmaker[AsyncSession],
         session_ttl_seconds: int = 86400,
+        rate_limiter: LoginRateLimiter | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._session_ttl = session_ttl_seconds
         self._users = UserRepository()
         self._sessions = AuthSessionRepository()
+        self._rate_limiter = rate_limiter or LoginRateLimiter()
 
     @asynccontextmanager
     async def _tx(self):
@@ -68,10 +71,15 @@ class IdentityService:
             return None
         return AuthPrincipal(user_id=row.user_id, auth_session_id=row.auth_session_id)
 
-    async def login(self, username: str, password: str) -> LoginResult:
+    async def login(
+        self, username: str, password: str, client_ip: str | None = None
+    ) -> LoginResult:
+        key = client_ip or "__unknown__"
+        self._rate_limiter.check(key)
         async with self._tx() as session:
             user = await self._users.get_by_username(session, username)
             if user is None or not verify_password(password, user.password_hash):
+                self._rate_limiter.record_failure(key)
                 raise invalid_credentials()
             token = secrets.token_urlsafe(32)
             auth_session = AuthSession(
@@ -81,6 +89,7 @@ class IdentityService:
                 expires_at=utc_now() + timedelta(seconds=self._session_ttl),
             )
             await self._sessions.add(session, auth_session)
+        self._rate_limiter.reset(key)
         return LoginResult(
             session_token=token,
             expires_at=auth_session.expires_at,

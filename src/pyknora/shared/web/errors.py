@@ -49,6 +49,14 @@ def csrf_invalid(message: str = "CSRF 校验失败。") -> DomainError:
     return DomainError("CSRF_INVALID", message)
 
 
+def rate_limited(
+    retry_after_ms: int | None = None, message: str = "请求过于频繁，请稍后再试。"
+) -> DomainError:
+    """429 限流；details 仅保留白名单字段 retry_after_ms。"""
+    details = {"retry_after_ms": retry_after_ms} if retry_after_ms is not None else None
+    return DomainError("RATE_LIMITED", message, details=details)
+
+
 def to_envelope(exc: DomainError, request_id: uuid.UUID) -> ErrorEnvelope:
     """把 DomainError 组装为标准错误包络（含 request_id）。"""
     return ErrorEnvelope(error=exc.to_api_error(), request_id=request_id)

@@ -49,6 +49,14 @@ def _clear_cookies(response: Response, settings: Settings) -> None:
     response.delete_cookie(settings.csrf_cookie_name, path=settings.session_cookie_path)
 
 
+def _client_ip(request: Request) -> str:
+    """取真实客户端 IP：反代（nginx）追加的 X-Forwarded-For 末位，回退直连地址。"""
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[-1].strip()
+    return request.client.host if request.client else "unknown"
+
+
 @router.get("/csrf", response_model=ApiResponse[CsrfView])
 async def get_csrf(
     request: Request,
@@ -69,7 +77,7 @@ async def login(
     identity: Annotated[IdentityService, Depends(get_identity)],
     _: Annotated[None, Depends(require_csrf)],
 ) -> ApiResponse[SessionView]:
-    result = await identity.login(body.username, body.password)
+    result = await identity.login(body.username, body.password, _client_ip(request))
     csrf_token = generate_csrf_token()
     _set_session_cookie(response, settings, result.session_token)
     _set_csrf_cookie(response, settings, csrf_token)

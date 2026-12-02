@@ -29,10 +29,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
 
+from pyknora.contracts.enums import VersionStatus
 from pyknora.contracts.identity import AuthContext, AuthzPort
-from pyknora.contracts.knowledge import KbView
-from pyknora.modules.knowledge.models import KnowledgeBase
-from pyknora.modules.knowledge.repository import KnowledgeBaseRepository
+from pyknora.contracts.knowledge import DocumentView, KbView, VersionView
+from pyknora.modules.knowledge.models import Document, DocumentVersion, KnowledgeBase, Source
+from pyknora.modules.knowledge.repository import (
+    DocumentRepository,
+    KnowledgeBaseRepository,
+    SourceRepository,
+    VersionRepository,
+)
 from pyknora.shared.db.transaction import transaction_from
 from pyknora.shared.web.errors import conflict, not_found
 
@@ -148,3 +154,138 @@ class KnowledgeService:
                 kb.description = description
             await db.flush()
         return _to_view(kb)
+
+
+def _to_document_view(doc: Document) -> DocumentView:
+    """ORM 文档实体 → DocumentView DTO（纯函数，无副作用）。"""
+    return DocumentView(
+        document_id=doc.document_id,
+        kb_id=doc.kb_id,
+        workspace_id=doc.workspace_id,
+        title=doc.title,
+        source_type=doc.source_type,
+        active_version_id=doc.active_version_id,
+        created_at=doc.created_at,
+    )
+
+
+def _to_version_view(version: DocumentVersion) -> VersionView:
+    """ORM 版本实体 → VersionView DTO（纯函数，无副作用）。"""
+    return VersionView(
+        version_id=version.version_id,
+        document_id=version.document_id,
+        version_no=version.version_no,
+        content_sha256=version.content_sha256,
+        status=version.status,
+        created_at=version.created_at,
+    )
+
+
+class DocumentService:
+    """文档生命周期服务（第一阶段：文档 CRUD + 版本登记，不含发布切换）。
+
+    发布指针切换（active_version_id）与哈希口径分别依赖 C / A 端口，留待 P3/P4 接入；
+    本类只保证「文档 + 版本」落库闭环。仓储层不校验权限（由上层经 AuthzPort 完成）。
+    """
+
+    def __init__(self, session_factory: sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+        self._docs = DocumentRepository()
+        self._versions = VersionRepository()
+        self._sources = SourceRepository()
+
+    @asynccontextmanager
+    async def _tx(self):
+        """事务上下文：成功提交、异常回滚、最终关闭会话（同 KnowledgeService._tx）。"""
+        session = self._session_factory()
+        try:
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
+        finally:
+            await session.close()
+
+    async def create_document(
+        self,
+        ctx: AuthContext,
+        *,
+        kb_id: uuid.UUID,
+        title: str,
+        source_type: str,
+    ) -> DocumentView:
+        """创建逻辑文档；同库同标题唯一（409）。workspace_id 取自 ctx。"""
+        async with self._tx() as db:
+            existing = await self._docs.get_active_by_title(db, kb_id, title)
+            if existing is not None:
+                raise conflict("DOC_TITLE_CONFLICT", "该知识库已存在同名文档。")
+            doc = Document(
+                document_id=uuid.uuid4(),
+                kb_id=kb_id,
+                workspace_id=ctx.workspace_id,
+                title=title,
+                source_type=source_type,
+            )
+            await self._docs.add(db, doc)
+        return _to_document_view(doc)
+
+    async def get_document(self, ctx: AuthContext, document_id: uuid.UUID) -> DocumentView:
+        """查询单个文档；跨工作区或不存在返回 404（不泄露存在性）。"""
+        async with self._tx() as db:
+            doc = await self._docs.get(db, document_id)
+            if doc is None or doc.deleted_at is not None or doc.workspace_id != ctx.workspace_id:
+                raise not_found("文档不存在。")
+        return _to_document_view(doc)
+
+    async def list_documents(self, ctx: AuthContext, kb_id: uuid.UUID) -> list[DocumentView]:
+        """列出知识库内的所有未删除文档（第一阶段全量返回）。"""
+        async with self._tx() as db:
+            rows = await self._docs.list_active(db, kb_id)
+        return [_to_document_view(doc) for doc in rows]
+
+    async def register_version(
+        self,
+        ctx: AuthContext,
+        *,
+        document_id: uuid.UUID,
+        version_no: int,
+        content_sha256: str,
+        status: VersionStatus,
+    ) -> VersionView:
+        """登记文档版本（哈希由调用方 / VersionJudgePort 计算后传入）。
+
+        同文档同哈希唯一约束兜底；重复哈希抛 409，由上层映射为幂等跳过。
+        同步写入 sources 来源追溯记录（imported_by = ctx.actor_id），保证「版本 + 来源」
+        同事务落库。
+        """
+        async with self._tx() as db:
+            existing = await self._versions.get_by_hash(db, document_id, content_sha256)
+            if existing is not None:
+                raise conflict("VERSION_DUPLICATE", "该版本内容已存在（幂等跳过）。")
+            # 归属校验：文档须存在且属于当前工作区
+            doc = await self._docs.get(db, document_id)
+            if doc is None or doc.deleted_at is not None or doc.workspace_id != ctx.workspace_id:
+                raise not_found("文档不存在。")
+            version = DocumentVersion(
+                version_id=uuid.uuid4(),
+                document_id=document_id,
+                version_no=version_no,
+                content_sha256=content_sha256,
+                status=status.value,
+            )
+            await self._versions.add(db, version)
+            # 来源追溯：随版本登记写入，锚点字段本阶段留空（依赖 A 的解析产物）
+            source = Source(
+                source_id=uuid.uuid4(),
+                workspace_id=doc.workspace_id,
+                kb_id=doc.kb_id,
+                document_id=doc.document_id,
+                version_id=version.version_id,
+                source_type=doc.source_type,
+                locator=None,
+                imported_by=ctx.actor_id,
+                content_sha256=content_sha256,
+            )
+            await self._sources.add(db, source)
+        return _to_version_view(version)

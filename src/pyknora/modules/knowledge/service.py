@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import uuid
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -289,3 +290,25 @@ class DocumentService:
             )
             await self._sources.add(db, source)
         return _to_version_view(version)
+
+    async def list_versions(self, ctx: AuthContext, document_id: uuid.UUID) -> list[VersionView]:
+        """列出文档的所有版本（按版本号升序）；文档跨工作区/不存在返回 404。"""
+        async with self._tx() as db:
+            doc = await self._docs.get(db, document_id)
+            if doc is None or doc.deleted_at is not None or doc.workspace_id != ctx.workspace_id:
+                raise not_found("文档不存在。")
+            rows = await self._versions.list_by_document(db, document_id)
+        return [_to_version_view(v) for v in rows]
+
+    async def delete_document(self, ctx: AuthContext, document_id: uuid.UUID) -> None:
+        """软删除文档（标记 deleted_at，立即屏蔽普通访问）。
+
+        仅做 B 自己的软删除；跨模块级联（阻断在途任务、通知 C 清索引）依赖
+        ContentMaintenance 回调，留待 M1 联调接入。
+        """
+        async with self._tx() as db:
+            doc = await self._docs.get(db, document_id)
+            if doc is None or doc.deleted_at is not None or doc.workspace_id != ctx.workspace_id:
+                raise not_found("文档不存在。")
+            doc.deleted_at = datetime.now(UTC)
+            await db.flush()

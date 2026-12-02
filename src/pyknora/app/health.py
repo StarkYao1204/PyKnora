@@ -10,9 +10,9 @@ import uuid
 from fastapi import APIRouter, Request, Response
 from sqlalchemy import text
 
-from pyknora.app.request_context import request_id_of
 from pyknora.contracts.common import ApiResponse, HealthView
 from pyknora.contracts.enums import HealthStatus
+from pyknora.shared.web.request_context import request_id_of
 
 router = APIRouter(tags=["health"])
 
@@ -34,9 +34,7 @@ async def ready(request: Request, response: Response) -> ApiResponse[HealthView]
         async with engine.connect() as connection:
             await connection.execute(text("SELECT 1"))
             version = (
-                await connection.execute(
-                    text("SELECT version_num FROM alembic_version LIMIT 1")
-                )
+                await connection.execute(text("SELECT version_num FROM alembic_version LIMIT 1"))
             ).scalar()
     except Exception:  # noqa: BLE001 - 探针必须兜底任何连接失败并返回 503
         response.status_code = 503

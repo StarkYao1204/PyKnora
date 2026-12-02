@@ -7,9 +7,7 @@ from uuid import UUID
 
 from pyknora.devtools.compat.dtos import SearchEntry, SourceLocator, SourceRef
 
-IndexKey = tuple[
-    UUID, UUID, UUID, UUID
-]  # (workspace_id, version_id, chunk_id, config_id)
+IndexKey = tuple[UUID, UUID, UUID, UUID]  # (workspace_id, version_id, chunk_id, config_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,9 +32,7 @@ class InMemoryIndexStore:
         key = (chunk.ref.workspace_id, chunk.ref.version_id, chunk.ref.chunk_id)
         self.chunks[key] = chunk
 
-    def get_chunk(
-        self, workspace_id: UUID, version_id: UUID, chunk_id: UUID
-    ) -> StoredChunk | None:
+    def get_chunk(self, workspace_id: UUID, version_id: UUID, chunk_id: UUID) -> StoredChunk | None:
         return self.chunks.get((workspace_id, version_id, chunk_id))
 
     def delete_version_chunks(self, workspace_id: UUID, version_id: UUID) -> int:
@@ -71,14 +67,8 @@ class InMemoryIndexStore:
             del self.entries[k]
         return len(keys)
 
-    def delete_config_entries(
-        self, workspace_id: UUID, embedding_config_id: UUID
-    ) -> int:
-        keys = [
-            k
-            for k in self.entries
-            if k[0] == workspace_id and k[3] == embedding_config_id
-        ]
+    def delete_config_entries(self, workspace_id: UUID, embedding_config_id: UUID) -> int:
+        keys = [k for k in self.entries if k[0] == workspace_id and k[3] == embedding_config_id]
         for k in keys:
             del self.entries[k]
         return len(keys)

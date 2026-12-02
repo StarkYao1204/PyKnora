@@ -9,6 +9,8 @@ RUN pip install --no-cache-dir uv
 
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN uv pip install --system -r pyproject.toml
+# 安装依赖并安装本包本身（此前 -r 只装依赖，镜像里没有 pyknora，启动必失败）
+RUN uv pip install --system .
 
+# Worker 入口由 ingestion 模块开工时提供（见 src/pyknora/worker/README.md）
 CMD ["python", "-m", "pyknora.worker.app"]

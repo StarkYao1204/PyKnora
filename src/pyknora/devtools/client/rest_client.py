@@ -112,9 +112,7 @@ class PyKnoraTestClient:
         self._csrf_token = None
 
     async def fetch_csrf(self, *, step: str = "auth.csrf") -> str:
-        res = await self.request(
-            "GET", f"{API_PREFIX}/auth/csrf", step=step, auto_csrf=False
-        )
+        res = await self.request("GET", f"{API_PREFIX}/auth/csrf", step=step, auto_csrf=False)
         res.assert_status(200, context="GET /auth/csrf")
         token = str(res.data["csrf_token"])
         self._csrf_token = token
@@ -175,11 +173,7 @@ class PyKnoraTestClient:
                 elif "data" not in payload:
                     parsed_data = payload
 
-        error_code = (
-            str(parsed_error["code"])
-            if parsed_error and "code" in parsed_error
-            else None
-        )
+        error_code = str(parsed_error["code"]) if parsed_error and "code" in parsed_error else None
         self._trace.record(
             step=step,
             method=upper_method,
@@ -216,11 +210,7 @@ class PyKnoraTestClient:
             json={"username": username, "password": password},
             step=step,
         )
-        if (
-            res.status_code == 200
-            and isinstance(res.data, dict)
-            and "csrf_token" in res.data
-        ):
+        if res.status_code == 200 and isinstance(res.data, dict) and "csrf_token" in res.data:
             self._csrf_token = str(res.data["csrf_token"])
         return res
 
@@ -238,9 +228,7 @@ class PyKnoraTestClient:
     async def get_workspace(
         self, workspace_id: UUID, *, step: str = "workspaces.get"
     ) -> ApiCallResult:
-        return await self.request(
-            "GET", f"{API_PREFIX}/workspaces/{workspace_id}", step=step
-        )
+        return await self.request("GET", f"{API_PREFIX}/workspaces/{workspace_id}", step=step)
 
     async def grant_kb(
         self,
@@ -289,9 +277,7 @@ class PyKnoraTestClient:
             step=step,
         )
 
-    async def list_kbs(
-        self, workspace_id: UUID, *, step: str = "kb.list"
-    ) -> ApiCallResult:
+    async def list_kbs(self, workspace_id: UUID, *, step: str = "kb.list") -> ApiCallResult:
         return await self.request(
             "GET",
             f"{API_PREFIX}/workspaces/{workspace_id}/knowledge-bases",

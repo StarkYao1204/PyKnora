@@ -1,4 +1,7 @@
-"""ApiResponse、Page、Ack、登录与健康视图，以及共享 Time 类型。"""
+"""HTTP 通用包络：ApiResponse、Page、Ack、CsrfView、HealthView，以及共享的 Time 类型。
+
+这里只放与具体模块无关的通用形状；模块自己的数据类型放在 contracts/<模块>.py。
+"""
 
 from __future__ import annotations
 
@@ -51,20 +54,3 @@ class CsrfView(BaseModel):
 
 class HealthView(BaseModel):
     status: HealthStatus
-
-
-class LoginInput(BaseModel):
-    username: str
-    password: str
-
-
-class UserView(BaseModel):
-    user_id: uuid.UUID
-    username: str
-    display_name: str
-
-
-class SessionView(BaseModel):
-    user: UserView
-    expires_at: Time
-    csrf_token: str

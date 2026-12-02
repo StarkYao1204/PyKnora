@@ -8,9 +8,7 @@ import struct
 from uuid import UUID
 
 
-def deterministic_vector(
-    model_config_id: UUID, dimension: int, text: str
-) -> list[float]:
+def deterministic_vector(model_config_id: UUID, dimension: int, text: str) -> list[float]:
     """Derive a deterministic L2-normalized float vector from (config_id, dim, text)."""
     if dimension <= 0:
         raise ValueError("dimension must be positive.")

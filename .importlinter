@@ -1,0 +1,39 @@
+# 结构护栏（import-linter）：
+# 1) 业务模块互相独立，跨模块协作只能通过 contracts/ 的端口与类型；
+# 2) 依赖方向单向：app（装配层）→ modules（业务模块）→ contracts/shared（契约与基础设施）；
+# 3) devtools（测试支撑）不依赖业务模块。
+# 用 `uv run lint-imports` 校验，CI 会执行同一命令。
+
+[importlinter]
+root_package = pyknora
+
+[importlinter:contract:independence]
+name = 模块互不导入
+type = independence
+modules =
+    pyknora.modules.identity
+    pyknora.modules.models
+    pyknora.modules.knowledge
+    pyknora.modules.ingestion
+    pyknora.modules.retrieval
+    pyknora.modules.qa
+    pyknora.modules.runtime
+    pyknora.modules.migration
+    pyknora.modules.evaluation
+
+[importlinter:contract:layers]
+name = 分层依赖方向
+type = layers
+containers = pyknora
+layers =
+    app
+    modules
+    contracts|shared
+
+[importlinter:contract:devtools]
+name = 测试支撑不依赖业务模块
+type = forbidden
+source_modules = pyknora.devtools
+forbidden_modules =
+    pyknora.modules
+    pyknora.app

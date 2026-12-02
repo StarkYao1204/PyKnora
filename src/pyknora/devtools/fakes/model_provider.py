@@ -85,8 +85,7 @@ class FakeModelProviderPort:
             )
 
         vectors = [
-            deterministic_vector(runtime.model_config_id, expected_dim, text)
-            for text in texts
+            deterministic_vector(runtime.model_config_id, expected_dim, text) for text in texts
         ]
         return EmbeddingBatch(
             model_config_id=runtime.model_config_id,

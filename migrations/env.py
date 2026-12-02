@@ -1,4 +1,4 @@
-"""统一 metadata 入口，导入各域 models。"""
+"""Alembic 环境入口：自动导入各模块的表定义作为 metadata。"""
 
 from __future__ import annotations
 
@@ -10,13 +10,11 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
-# 导入各域 models，把表注册进 Base.metadata（供 autogenerate 对比）。
-from pyknora.platform.identity import models as identity_models  # noqa: F401
-from pyknora.platform.model_config import models as model_config_models  # noqa: F401
-from pyknora.platform.runtime_control import models as runtime_control_models  # noqa: F401
-from pyknora.platform.tenancy import models as tenancy_models  # noqa: F401
+# 各模块的表定义（模块内名为 models 的文件）在这里自动注册进 Base.metadata。
 from pyknora.settings import get_settings
-from pyknora.shared.db.base import Base
+from pyknora.shared.db.metadata import Base, import_module_tables
+
+import_module_tables()
 
 config = context.config
 if config.config_file_name is not None:

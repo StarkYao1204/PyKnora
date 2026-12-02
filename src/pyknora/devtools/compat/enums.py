@@ -115,15 +115,11 @@ class _AuditOutcome(StrEnum):
 Role = resolve_contract_symbol("enums", "Role", _Role)
 GrantLevel = resolve_contract_symbol("enums", "GrantLevel", _GrantLevel)
 ModelType = resolve_contract_symbol("enums", "ModelType", _ModelType)
-ModelConfigStatus = resolve_contract_symbol(
-    "enums", "ModelConfigStatus", _ModelConfigStatus
-)
+ModelConfigStatus = resolve_contract_symbol("enums", "ModelConfigStatus", _ModelConfigStatus)
 RunKind = resolve_contract_symbol("enums", "RunKind", _RunKind)
 RunStatus = resolve_contract_symbol("enums", "RunStatus", _RunStatus)
 SourceType = resolve_contract_symbol("enums", "SourceType", _SourceType)
-RecognitionSource = resolve_contract_symbol(
-    "enums", "RecognitionSource", _RecognitionSource
-)
+RecognitionSource = resolve_contract_symbol("enums", "RecognitionSource", _RecognitionSource)
 VersionStatus = resolve_contract_symbol("enums", "VersionStatus", _VersionStatus)
 JobStatus = resolve_contract_symbol("enums", "JobStatus", _JobStatus)
 IngestStage = resolve_contract_symbol("enums", "IngestStage", _IngestStage)

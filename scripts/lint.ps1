@@ -1,8 +1,11 @@
 <#
 .SYNOPSIS
-    Ruff + import-linter
-.DESCRIPTION
-    状态：骨架占位，待实现。
+    Ruff + import-linter（与 CI 同一套检查）
 #>
 
-Write-Host "TODO: lint"
+$ErrorActionPreference = "Stop"
+Set-Location (Split-Path -Parent $PSScriptRoot)
+
+uv run ruff format --check .
+uv run ruff check .
+uv run lint-imports

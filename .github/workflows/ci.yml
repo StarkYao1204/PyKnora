@@ -1,0 +1,55 @@
+# CI：PR 与主干推送都要求 lint + 测试全绿。
+# lint 包含 ruff format --check、ruff check 与 import-linter（结构护栏）。
+# 需要真实数据库/云服务的集成场景以后再加带服务的 job，不在这一条里堆。
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13.7
+
+      - name: Sync dependencies
+        run: uv sync --frozen
+
+      - name: Format check
+        run: uv run ruff format --check .
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Structure (import-linter)
+        run: uv run lint-imports
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13.7
+
+      - name: Sync dependencies
+        run: uv sync --frozen
+
+      - name: Unit & integration tests
+        run: uv run pytest -q

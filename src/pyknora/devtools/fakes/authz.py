@@ -93,17 +93,13 @@ class FakeAuthzPort:
         if (workspace_id, user_id) not in self._members:
             raise DomainError("FORBIDDEN", "Member does not belong to workspace.")
         if self._kb_owners.get(kb_id) != workspace_id:
-            raise DomainError(
-                "FORBIDDEN", "Knowledge base does not belong to workspace."
-            )
+            raise DomainError("FORBIDDEN", "Knowledge base does not belong to workspace.")
         self._kb_grants[(workspace_id, kb_id, user_id)] = level
 
     def revoke_grant(self, workspace_id: UUID, kb_id: UUID, user_id: UUID) -> None:
         self._kb_grants.pop((workspace_id, kb_id, user_id), None)
 
-    def list_workspace_grants(
-        self, workspace_id: UUID, kb_id: UUID
-    ) -> list[KbGrantView]:
+    def list_workspace_grants(self, workspace_id: UUID, kb_id: UUID) -> list[KbGrantView]:
         return [
             KbGrantView(workspace_id=ws, kb_id=k, user_id=u, level=lvl)
             for (ws, k, u), lvl in sorted(self._kb_grants.items())
@@ -120,10 +116,7 @@ class FakeAuthzPort:
         request_id: UUID,
     ) -> AuthContext:
         self._faults.maybe_trigger("AuthzPort", "resolve")
-        if (
-            workspace_id not in self._workspaces
-            or workspace_id in self._deleted_workspaces
-        ):
+        if workspace_id not in self._workspaces or workspace_id in self._deleted_workspaces:
             raise DomainError("FORBIDDEN", "Access to workspace is forbidden.")
         member = self._members.get((workspace_id, principal.user_id))
         if member is None:
@@ -147,18 +140,13 @@ class FakeAuthzPort:
         deduped = tuple(dict.fromkeys(kb_ids))
         if not deduped:
             raise DomainError("INVALID_REQUEST", "kb_ids must not be empty.")
-        if (
-            ctx.workspace_id not in self._workspaces
-            or ctx.workspace_id in self._deleted_workspaces
-        ):
+        if ctx.workspace_id not in self._workspaces or ctx.workspace_id in self._deleted_workspaces:
             raise DomainError("FORBIDDEN", "Access to workspace is forbidden.")
 
         if ctx.actor_type == "SERVICE":
             for kb_id in deduped:
                 if self._kb_owners.get(kb_id) != ctx.workspace_id:
-                    raise DomainError(
-                        "FORBIDDEN", "Access to knowledge base is forbidden."
-                    )
+                    raise DomainError("FORBIDDEN", "Access to knowledge base is forbidden.")
             return AuthorizedScope(context=ctx, kb_ids=deduped, action=action)
 
         member = self._members.get((ctx.workspace_id, ctx.actor_id))
@@ -212,9 +200,7 @@ class FakeAuthzPort:
         self._faults.maybe_trigger("AuthzPort", "grant_creator")
         member = self._members.get((ctx.workspace_id, ctx.actor_id))
         if member is None or not member.can_create_kb:
-            raise DomainError(
-                "FORBIDDEN", "Actor is not allowed to create knowledge bases."
-            )
+            raise DomainError("FORBIDDEN", "Actor is not allowed to create knowledge bases.")
         self.register_kb(ctx.workspace_id, kb_id)
         self._kb_grants[(ctx.workspace_id, kb_id, ctx.actor_id)] = GrantLevel.MANAGE
         return KbGrantView(

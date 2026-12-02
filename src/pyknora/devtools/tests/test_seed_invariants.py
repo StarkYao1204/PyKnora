@@ -35,9 +35,7 @@ def test_tenant_seed_validator_rejects_broken_cross_tenant_grant() -> None:
     dataset = load_tenant_seed_dataset()
     ws_b = dataset.workspace_by_key("tenant_b").workspace_id
     broken_grant = dataset.kb_grants[0].model_copy(update={"workspace_id": ws_b})
-    broken = dataset.model_copy(
-        update={"kb_grants": (broken_grant, *dataset.kb_grants[1:])}
-    )
+    broken = dataset.model_copy(update={"kb_grants": (broken_grant, *dataset.kb_grants[1:])})
     with pytest.raises(ValueError, match="crosses tenant boundary"):
         validate_tenant_seed_invariants(broken)
 

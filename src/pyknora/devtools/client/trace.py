@@ -95,9 +95,7 @@ class TraceRecorder:
         response_headers: Mapping[str, str],
         ts: datetime | None = None,
     ) -> ApiTraceRecord:
-        stamp = (
-            (ts or datetime.now(UTC)).astimezone(UTC).isoformat().replace("+00:00", "Z")
-        )
+        stamp = (ts or datetime.now(UTC)).astimezone(UTC).isoformat().replace("+00:00", "Z")
         entry = ApiTraceRecord(
             ts=stamp,
             step=step,

@@ -96,9 +96,7 @@ def _error_response(
         },
         "request_id": request_id,
     }
-    return JSONResponse(
-        status_code=status_code, content=body, headers={"X-Request-ID": request_id}
-    )
+    return JSONResponse(status_code=status_code, content=body, headers={"X-Request-ID": request_id})
 
 
 def create_mock_embeddings_app(default_dim: int = 384) -> FastAPI:
@@ -269,8 +267,7 @@ def create_mock_embeddings_app(default_dim: int = 384) -> FastAPI:
             else payload.dimension
         )
         vectors = [
-            deterministic_vector(payload.model_config_id, out_dim, text)
-            for text in payload.texts
+            deterministic_vector(payload.model_config_id, out_dim, text) for text in payload.texts
         ]
         state.record(
             endpoint="embeddings",

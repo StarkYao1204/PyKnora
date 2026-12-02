@@ -44,9 +44,7 @@ class FakeContentReader:
     ) -> None:
         self._active_versions[(workspace_id, kb_id, document_id)] = version_id
 
-    def deactivate_document(
-        self, workspace_id: UUID, kb_id: UUID, document_id: UUID
-    ) -> None:
+    def deactivate_document(self, workspace_id: UUID, kb_id: UUID, document_id: UUID) -> None:
         self._active_versions.pop((workspace_id, kb_id, document_id), None)
 
     def register_chunk(
@@ -57,9 +55,7 @@ class FakeContentReader:
         text: str,
         locator: SourceLocator,
     ) -> None:
-        self._store.put_chunk(
-            StoredChunk(ref=ref, title=title, text=text, locator=locator)
-        )
+        self._store.put_chunk(StoredChunk(ref=ref, title=title, text=text, locator=locator))
 
     async def active_scope(
         self,

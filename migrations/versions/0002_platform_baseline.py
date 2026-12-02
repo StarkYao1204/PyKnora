@@ -1,4 +1,4 @@
-"""A 域业务表基线：身份、租户、模型配置、运行与审计（号段 0001-0099）。
+"""identity / models / runtime 模块业务表基线。
 
 02 §2.3 的 8 张表：users / workspaces / workspace_members / kb_access /
 auth_sessions / model_configs / runs / audit_events。跨域只存 ID（kb_access.kb_id
@@ -52,13 +52,9 @@ def upgrade() -> None:
             sa.ForeignKey("workspaces.workspace_id"),
             primary_key=True,
         ),
-        sa.Column(
-            "user_id", sa.Uuid(), sa.ForeignKey("users.user_id"), primary_key=True
-        ),
+        sa.Column("user_id", sa.Uuid(), sa.ForeignKey("users.user_id"), primary_key=True),
         sa.Column("role", sa.String(32), nullable=False),
-        sa.Column(
-            "can_create_kb", sa.Boolean(), nullable=False, server_default=sa.false()
-        ),
+        sa.Column("can_create_kb", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -76,9 +72,7 @@ def upgrade() -> None:
             primary_key=True,
         ),
         sa.Column("kb_id", sa.Uuid(), primary_key=True),
-        sa.Column(
-            "user_id", sa.Uuid(), sa.ForeignKey("users.user_id"), primary_key=True
-        ),
+        sa.Column("user_id", sa.Uuid(), sa.ForeignKey("users.user_id"), primary_key=True),
         sa.Column("level", sa.String(16), nullable=False),
         sa.Column(
             "created_at",

@@ -8,10 +8,11 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 from pydantic import ValidationError
 
-from pyknora.contracts.common import ApiResponse, Page, SessionView, UserView
+from pyknora.contracts.common import ApiResponse, Page
 from pyknora.contracts.enums import ModelType
 from pyknora.contracts.errors import ApiError, DomainError, ErrorEnvelope, FailureView
-from pyknora.contracts.model_config import ModelRuntime
+from pyknora.contracts.identity import SessionView, UserView
+from pyknora.contracts.models import ModelRuntime
 
 
 def test_api_response_shape() -> None:
@@ -40,9 +41,7 @@ def test_api_error_requires_code_and_message() -> None:
 
 
 def test_failure_view_allows_page_no() -> None:
-    failure = FailureView(
-        code="REVIEW_REJECTED", message="低质", retryable=False, page_no=7
-    )
+    failure = FailureView(code="REVIEW_REJECTED", message="低质", retryable=False, page_no=7)
     assert failure.page_no == 7
 
 
@@ -64,9 +63,7 @@ def test_model_runtime_never_exposes_api_key() -> None:
 
 def test_error_envelope_rejects_non_uuid_request_id() -> None:
     with pytest.raises(ValidationError):
-        ErrorEnvelope(
-            error=ApiError(code="X", message="x", retryable=False), request_id="rid-1"
-        )
+        ErrorEnvelope(error=ApiError(code="X", message="x", retryable=False), request_id="rid-1")
 
 
 def test_error_details_whitelist_drops_unlisted_fields() -> None:

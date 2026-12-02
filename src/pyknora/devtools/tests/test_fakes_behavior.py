@@ -94,17 +94,13 @@ async def test_run_port_single_terminal_status_and_audit() -> None:
     seed_into_fake_authz(dataset, authz)
     ws_a = dataset.workspace_by_key("tenant_a").workspace_id
     alice = dataset.user_by_key("alice_cross_role").user_id
-    ctx = await authz.resolve(
-        AuthPrincipal(user_id=alice, auth_session_id=uuid4()), ws_a, uuid4()
-    )
+    ctx = await authz.resolve(AuthPrincipal(user_id=alice, auth_session_id=uuid4()), ws_a, uuid4())
 
     run = await runs.start(RunStartSpec(context=ctx, kind=RunKind.INGEST))
     assert run.status == RunStatus.RUNNING
     clock.advance(timedelta(seconds=5))
 
-    finished = await runs.finish(
-        ctx, run.run_id, RunOutcome(status=RunStatus.COMPLETED)
-    )
+    finished = await runs.finish(ctx, run.run_id, RunOutcome(status=RunStatus.COMPLETED))
     assert finished.status == RunStatus.COMPLETED
     first_finished_at = finished.finished_at
 
@@ -176,13 +172,9 @@ async def test_index_write_embedding_retrieval_and_migration_isolation() -> None
     provider = FakeModelProviderPort(model_cfg, clock=clock, fault_injector=faults)
     index_writer = FakeIndexWritePort(store=store, fault_injector=faults)
     reader = FakeContentReader(authz=authz, store=store, fault_injector=faults)
-    retrieval = FakeRetrievalPort(
-        store=store, model_config=model_cfg, fault_injector=faults
-    )
+    retrieval = FakeRetrievalPort(store=store, model_config=model_cfg, fault_injector=faults)
 
-    ctx = await authz.resolve(
-        AuthPrincipal(user_id=bob, auth_session_id=uuid4()), ws_a, uuid4()
-    )
+    ctx = await authz.resolve(AuthPrincipal(user_id=bob, auth_session_id=uuid4()), ws_a, uuid4())
     budget = ExecutionBudget(
         deadline_at=clock.now() + timedelta(seconds=30),
         remaining_steps=10,
@@ -209,9 +201,7 @@ async def test_index_write_embedding_retrieval_and_migration_isolation() -> None
 
     # Retry succeeds deterministically.
     batch_1 = await provider.embed_texts(exec_ctx, ["住宿费上限 500 元", "餐补 100 元"])
-    batch_1_repeat = await provider.embed_texts(
-        exec_ctx, ["住宿费上限 500 元", "餐补 100 元"]
-    )
+    batch_1_repeat = await provider.embed_texts(exec_ctx, ["住宿费上限 500 元", "餐补 100 元"])
     assert batch_1.dimension == 8
     assert batch_1.vectors == batch_1_repeat.vectors
 
@@ -276,14 +266,10 @@ async def test_index_write_embedding_retrieval_and_migration_isolation() -> None
         created_at=clock.now(),
     )
     model_cfg.register_migration_plan(plan)
-    batch_2 = await provider.embed_texts(
-        exec_ctx, ["住宿费上限 500 元"], migration_plan=plan
-    )
+    batch_2 = await provider.embed_texts(exec_ctx, ["住宿费上限 500 元"], migration_plan=plan)
     assert batch_2.dimension == 12
     assert batch_2.model_config_id == cfg_v2
-    assert vector_sample_sha256([batch_1.vectors[0]]) != vector_sample_sha256(
-        batch_2.vectors
-    )
+    assert vector_sample_sha256([batch_1.vectors[0]]) != vector_sample_sha256(batch_2.vectors)
 
     # Dimension mismatch fault rule triggers UPSTREAM_BAD_RESPONSE.
     faults.add_rule(
@@ -301,9 +287,7 @@ async def test_index_write_embedding_retrieval_and_migration_isolation() -> None
 
     # Deleting version removes index entries.
     deleted = await index_writer.delete_version(
-        VersionRef(
-            workspace_id=ws_a, kb_id=kb_a, document_id=doc_id, version_id=ver_id
-        ),
+        VersionRef(workspace_id=ws_a, kb_id=kb_a, document_id=doc_id, version_id=ver_id),
         tx,
     )
     assert deleted == 1

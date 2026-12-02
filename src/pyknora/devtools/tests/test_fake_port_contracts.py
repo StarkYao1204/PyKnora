@@ -46,20 +46,14 @@ def _protocol_methods(port_cls: type[Any]) -> dict[str, Any]:
     return methods
 
 
-def compare_port_and_fake(
-    port_cls: type[Any], fake_cls: type[Any]
-) -> list[PortSignatureDiff]:
+def compare_port_and_fake(port_cls: type[Any], fake_cls: type[Any]) -> list[PortSignatureDiff]:
     """Compare Protocol methods, coroutine status, parameter names, and defaults against Fake."""
     diffs: list[PortSignatureDiff] = []
     port_name = port_cls.__name__
     for method_name, port_fn in _protocol_methods(port_cls).items():
         fake_fn = getattr(fake_cls, method_name, None)
         if fake_fn is None or not callable(fake_fn):
-            diffs.append(
-                PortSignatureDiff(
-                    port_name, method_name, "missing method on fake class"
-                )
-            )
+            diffs.append(PortSignatureDiff(port_name, method_name, "missing method on fake class"))
             continue
 
         if inspect.iscoroutinefunction(port_fn) != inspect.iscoroutinefunction(fake_fn):
@@ -118,9 +112,7 @@ def test_fake_matches_port_signature(port_cls: type[Any], fake_cls: type[Any]) -
 
 def test_compare_port_and_fake_catches_tampered_signature() -> None:
     class _BrokenAuthzFake:
-        async def resolve(
-            self, wrong_param: Any, workspace_id: Any, request_id: Any
-        ) -> Any:
+        async def resolve(self, wrong_param: Any, workspace_id: Any, request_id: Any) -> Any:
             return None
 
     diffs = compare_port_and_fake(AuthzPort, _BrokenAuthzFake)
@@ -131,5 +123,5 @@ def test_compare_port_and_fake_catches_tampered_signature() -> None:
 
 def test_contract_resolution_report_tracks_sources() -> None:
     report = get_resolution_report()
-    assert "ports.AuthzPort" in report
-    assert report["ports.AuthzPort"].source in {"REAL", "FALLBACK"}
+    assert "identity.AuthzPort" in report
+    assert report["identity.AuthzPort"].source in {"REAL", "FALLBACK"}

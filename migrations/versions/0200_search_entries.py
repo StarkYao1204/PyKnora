@@ -12,12 +12,7 @@ depends_on = None
 
 def upgrade() -> None:
     ddl = (
-        Path(__file__).resolve().parents[2]
-        / "src"
-        / "pyknora"
-        / "rag"
-        / "retrieval"
-        / "ddl.sql"
+        Path(__file__).resolve().parents[2] / "src" / "pyknora" / "rag" / "retrieval" / "ddl.sql"
     ).read_text(encoding="utf-8")
     for statement in ddl.split(";"):
         if statement.strip():

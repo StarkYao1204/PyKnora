@@ -9,9 +9,9 @@ from fastapi import FastAPI, Request
 
 from pyknora.app.container import build_container
 from pyknora.app.error_handlers import register_error_handlers
-from pyknora.app.request_context import REQUEST_ID_HEADER, resolve_request_id
 from pyknora.app.routers import api_router
 from pyknora.settings import Settings, get_settings
+from pyknora.shared.web.request_context import REQUEST_ID_HEADER, resolve_request_id
 
 
 @asynccontextmanager

@@ -70,9 +70,7 @@ class _DomainError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
-        self.http_status = (
-            ERROR_HTTP_STATUS.get(code, 500) if http_status is None else http_status
-        )
+        self.http_status = ERROR_HTTP_STATUS.get(code, 500) if http_status is None else http_status
         self.retryable = retryable
         self.details = details
 

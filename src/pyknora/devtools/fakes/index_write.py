@@ -33,9 +33,7 @@ class FakeIndexWritePort:
         return self._store
 
     def set_valid_attempt(self, attempt: AttemptRef) -> None:
-        self._store.valid_attempts.add(
-            (attempt.workspace_id, attempt.job_id, attempt.attempt_no)
-        )
+        self._store.valid_attempts.add((attempt.workspace_id, attempt.job_id, attempt.attempt_no))
 
     def invalidate_attempt(self, attempt: AttemptRef) -> None:
         self._store.valid_attempts.discard(
@@ -67,9 +65,7 @@ class FakeIndexWritePort:
         if (attempt.workspace_id, attempt.job_id, attempt.attempt_no) not in (
             self._store.valid_attempts
         ):
-            raise DomainError(
-                "INVALID_STATE", "Ingestion attempt is stale or invalidated."
-            )
+            raise DomainError("INVALID_STATE", "Ingestion attempt is stale or invalidated.")
 
         for entry in entries:
             if entry.ref.workspace_id != attempt.workspace_id:

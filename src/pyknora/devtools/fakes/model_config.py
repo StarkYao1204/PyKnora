@@ -29,9 +29,7 @@ class FakeModelConfigPort:
         self._configs[runtime.model_config_id] = runtime
         self._statuses[runtime.model_config_id] = status
         if status == ModelConfigStatus.ACTIVE:
-            self.activate_config(
-                runtime.workspace_id, runtime.model_type, runtime.model_config_id
-            )
+            self.activate_config(runtime.workspace_id, runtime.model_type, runtime.model_config_id)
 
     def activate_config(
         self,
@@ -58,9 +56,7 @@ class FakeModelConfigPort:
     def register_migration_plan(self, plan: EmbeddingMigrationPlan) -> None:
         self._plans[plan.plan_id] = plan
 
-    def get_active_config_id(
-        self, workspace_id: UUID, model_type: ModelType
-    ) -> UUID | None:
+    def get_active_config_id(self, workspace_id: UUID, model_type: ModelType) -> UUID | None:
         return self._active.get((workspace_id, model_type))
 
     def get_status(self, model_config_id: UUID) -> ModelConfigStatus | None:
@@ -75,21 +71,12 @@ class FakeModelConfigPort:
         self._faults.maybe_trigger("ModelConfigPort", "get_runtime")
         if migration_plan is not None:
             if model_type != ModelType.EMBEDDING:
-                raise DomainError(
-                    "INVALID_STATE", "Migration plan is only valid for EMBEDDING."
-                )
+                raise DomainError("INVALID_STATE", "Migration plan is only valid for EMBEDDING.")
             if migration_plan.workspace_id != workspace_id:
-                raise DomainError(
-                    "FORBIDDEN", "Migration plan belongs to another workspace."
-                )
+                raise DomainError("FORBIDDEN", "Migration plan belongs to another workspace.")
             registered = self._plans.get(migration_plan.plan_id)
-            if (
-                registered is None
-                or registered.to_config_id != migration_plan.to_config_id
-            ):
-                raise DomainError(
-                    "INVALID_STATE", "Unrecognized or mismatched migration plan."
-                )
+            if registered is None or registered.to_config_id != migration_plan.to_config_id:
+                raise DomainError("INVALID_STATE", "Unrecognized or mismatched migration plan.")
             target = self._configs.get(migration_plan.to_config_id)
             if target is None or target.workspace_id != workspace_id:
                 raise DomainError("NOT_FOUND", "Target embedding config not found.")

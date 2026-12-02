@@ -1,8 +1,11 @@
 <#
 .SYNOPSIS
-    写入双租户种子
+    双租户种子（内存模式演示）
 .DESCRIPTION
-    状态：骨架占位，待实现。
+    完整的 API 模式种子由 devtools/seeds 提供，见模块 README。
 #>
 
-Write-Host "TODO: seed"
+$ErrorActionPreference = "Stop"
+Set-Location (Split-Path -Parent $PSScriptRoot)
+
+uv run python -m pyknora.devtools.seeds.tenants --mode memory

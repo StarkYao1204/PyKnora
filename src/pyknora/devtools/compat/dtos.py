@@ -212,16 +212,10 @@ class _SourceLocator(_StrictModel):
             raise ValueError("PDF_PAGE locator requires page_no.")
         if self.kind == "SECTION" and not self.section_path:
             raise ValueError("SECTION locator requires non-empty section_path.")
-        if self.kind == "TEXT_LINES" and (
-            self.line_start is None or self.line_end is None
-        ):
+        if self.kind == "TEXT_LINES" and (self.line_start is None or self.line_end is None):
             raise ValueError("TEXT_LINES locator requires line_start and line_end.")
-        if self.kind == "WEB_SECTION" and (
-            not self.source_url or not self.section_path
-        ):
-            raise ValueError(
-                "WEB_SECTION locator requires source_url and section_path."
-            )
+        if self.kind == "WEB_SECTION" and (not self.source_url or not self.section_path):
+            raise ValueError("WEB_SECTION locator requires source_url and section_path.")
         return self
 
 
@@ -313,17 +307,13 @@ class _JobPayloadV1(_StrictModel):
     def _validate_job_type_fields(self) -> _JobPayloadV1:
         if self.job_type == JobType.INGEST_FILE:
             if not (self.kb_id and self.document_id and self.version_id):
-                raise ValueError(
-                    "INGEST_FILE requires kb_id, document_id, and version_id."
-                )
+                raise ValueError("INGEST_FILE requires kb_id, document_id, and version_id.")
         elif self.job_type == JobType.FETCH_URL:
             if not (self.kb_id and self.url_import_id):
                 raise ValueError("FETCH_URL requires kb_id and url_import_id.")
         elif self.job_type == JobType.CLEANUP_VERSION:
             if not (self.kb_id and self.document_id and self.version_id):
-                raise ValueError(
-                    "CLEANUP_VERSION requires kb_id, document_id, and version_id."
-                )
+                raise ValueError("CLEANUP_VERSION requires kb_id, document_id, and version_id.")
         elif self.job_type == JobType.CLEANUP_DOCUMENT:
             if not (self.kb_id and self.document_id):
                 raise ValueError("CLEANUP_DOCUMENT requires kb_id and document_id.")
@@ -337,32 +327,24 @@ class _ApiResponseEnvelope(_StrictModel):
     request_id: UUID
 
 
-AuthPrincipal = resolve_contract_symbol("auth", "AuthPrincipal", _AuthPrincipal)
-AuthContext = resolve_contract_symbol("auth", "AuthContext", _AuthContext)
-AuthorizedScope = resolve_contract_symbol("auth", "AuthorizedScope", _AuthorizedScope)
-KbGrantView = resolve_contract_symbol("auth", "KbGrantView", _KbGrantView)
+AuthPrincipal = resolve_contract_symbol("identity", "AuthPrincipal", _AuthPrincipal)
+AuthContext = resolve_contract_symbol("identity", "AuthContext", _AuthContext)
+AuthorizedScope = resolve_contract_symbol("identity", "AuthorizedScope", _AuthorizedScope)
+KbGrantView = resolve_contract_symbol("identity", "KbGrantView", _KbGrantView)
 
-ProbeResult = resolve_contract_symbol("model_config", "ProbeResult", _ProbeResult)
-ModelConfigView = resolve_contract_symbol(
-    "model_config", "ModelConfigView", _ModelConfigView
-)
-ModelRuntime = resolve_contract_symbol("model_config", "ModelRuntime", _ModelRuntime)
+ProbeResult = resolve_contract_symbol("models", "ProbeResult", _ProbeResult)
+ModelConfigView = resolve_contract_symbol("models", "ModelConfigView", _ModelConfigView)
+ModelRuntime = resolve_contract_symbol("models", "ModelRuntime", _ModelRuntime)
 EmbeddingMigrationPlan = resolve_contract_symbol(
-    "model_config", "EmbeddingMigrationPlan", _EmbeddingMigrationPlan
+    "models", "EmbeddingMigrationPlan", _EmbeddingMigrationPlan
 )
 
-ExecutionBudget = resolve_contract_symbol(
-    "runtime", "ExecutionBudget", _ExecutionBudget
-)
-ExecutionContext = resolve_contract_symbol(
-    "runtime", "ExecutionContext", _ExecutionContext
-)
+ExecutionBudget = resolve_contract_symbol("runtime", "ExecutionBudget", _ExecutionBudget)
+ExecutionContext = resolve_contract_symbol("runtime", "ExecutionContext", _ExecutionContext)
 RunStartSpec = resolve_contract_symbol("runtime", "RunStartSpec", _RunStartSpec)
 RunOutcome = resolve_contract_symbol("runtime", "RunOutcome", _RunOutcome)
 RunView = resolve_contract_symbol("runtime", "RunView", _RunView)
-AuditEventInput = resolve_contract_symbol(
-    "runtime", "AuditEventInput", _AuditEventInput
-)
+AuditEventInput = resolve_contract_symbol("runtime", "AuditEventInput", _AuditEventInput)
 AuditEventView = resolve_contract_symbol("runtime", "AuditEventView", _AuditEventView)
 
 HighlightRange = resolve_contract_symbol("knowledge", "HighlightRange", _HighlightRange)
@@ -371,10 +353,8 @@ AttemptRef = resolve_contract_symbol("knowledge", "AttemptRef", _AttemptRef)
 ActiveScope = resolve_contract_symbol("knowledge", "ActiveScope", _ActiveScope)
 JobPayloadV1 = resolve_contract_symbol("knowledge", "JobPayloadV1", _JobPayloadV1)
 
-EmbeddingBatch = resolve_contract_symbol("qa", "EmbeddingBatch", _EmbeddingBatch)
-SearchEntry = resolve_contract_symbol("qa", "SearchEntry", _SearchEntry)
-Evidence = resolve_contract_symbol("qa", "Evidence", _Evidence)
+EmbeddingBatch = resolve_contract_symbol("models", "EmbeddingBatch", _EmbeddingBatch)
+SearchEntry = resolve_contract_symbol("retrieval", "SearchEntry", _SearchEntry)
+Evidence = resolve_contract_symbol("retrieval", "Evidence", _Evidence)
 
-ApiResponseEnvelope = resolve_contract_symbol(
-    "common", "ApiResponse", _ApiResponseEnvelope
-)
+ApiResponseEnvelope = resolve_contract_symbol("common", "ApiResponse", _ApiResponseEnvelope)

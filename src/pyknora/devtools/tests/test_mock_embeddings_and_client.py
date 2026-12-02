@@ -125,9 +125,7 @@ async def test_rest_client_csrf_rotation_and_sanitized_trace_export(
         return resp
 
     @mini_app.post("/api/v1/workspaces/{workspace_id}/knowledge-bases")
-    async def create_kb(
-        workspace_id: str, x_csrf_token: str = Header(...)
-    ) -> JSONResponse:
+    async def create_kb(workspace_id: str, x_csrf_token: str = Header(...)) -> JSONResponse:
         assert x_csrf_token == "csrf-post-login"
         return JSONResponse(
             status_code=201,
@@ -136,16 +134,12 @@ async def test_rest_client_csrf_rotation_and_sanitized_trace_export(
         )
 
     recorder = TraceRecorder()
-    async with PyKnoraTestClient.from_asgi_app(
-        mini_app, trace_recorder=recorder
-    ) as client:
+    async with PyKnoraTestClient.from_asgi_app(mini_app, trace_recorder=recorder) as client:
         login_res = await client.login("alice", "SuperSecretPassword!")
         login_res.assert_status(200)
         assert client.csrf_token == "csrf-post-login"
 
-        kb_res = await client.create_kb(
-            UUID("10000000-0000-4000-8000-000000000001"), "PolicyKB"
-        )
+        kb_res = await client.create_kb(UUID("10000000-0000-4000-8000-000000000001"), "PolicyKB")
         kb_res.assert_status(201)
         assert kb_res.request_id == "req-kb-3"
 

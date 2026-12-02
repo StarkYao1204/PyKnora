@@ -70,11 +70,7 @@ def load_document_fixtures(
     manifest_path: Path | None = None,
 ) -> dict[str, DocumentFixture]:
     """Load and validate read-only document fixture definitions from manifest.json."""
-    target = (
-        default_documents_dir() / "manifest.json"
-        if manifest_path is None
-        else manifest_path
-    )
+    target = default_documents_dir() / "manifest.json" if manifest_path is None else manifest_path
     raw = json.loads(target.read_text(encoding="utf-8"))
     manifest = DocumentManifest.model_validate(raw)
     result: dict[str, DocumentFixture] = {}

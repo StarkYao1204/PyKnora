@@ -11,14 +11,16 @@ from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import sessionmaker
 
-from pyknora.contracts.ports import AuthzPort, ModelConfigPort, RunPort
-from pyknora.platform.adapters.authz import AuthzAdapter
-from pyknora.platform.adapters.model_config import ModelConfigAdapter
-from pyknora.platform.adapters.run import RunAdapter
-from pyknora.platform.identity.service import IdentityService
-from pyknora.platform.model_config.service import ModelConfigService
-from pyknora.platform.runtime_control.service import RuntimeControlService
-from pyknora.platform.tenancy.service import TenancyService
+from pyknora.contracts.identity import AuthzPort
+from pyknora.contracts.models import ModelConfigPort
+from pyknora.contracts.runtime import RunPort
+from pyknora.modules.identity.accounts.service import IdentityService
+from pyknora.modules.identity.adapters.authz import AuthzAdapter
+from pyknora.modules.identity.tenancy.service import TenancyService
+from pyknora.modules.models.adapters.model_config import ModelConfigAdapter
+from pyknora.modules.models.config.service import ModelConfigService
+from pyknora.modules.runtime.adapters.run import RunAdapter
+from pyknora.modules.runtime.service import RuntimeControlService
 from pyknora.settings import Settings
 from pyknora.shared.db.engine import make_engine, make_session_factory
 from pyknora.shared.security.envelope import derive_master_key

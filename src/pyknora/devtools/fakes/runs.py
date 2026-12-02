@@ -62,9 +62,7 @@ class FakeRunPort:
         del tx
         self._faults.maybe_trigger("RunPort", "start")
         self._run_seq += 1
-        run_id = uuid5(
-            _RUN_NS, f"{spec.context.workspace_id}:{spec.kind.value}:{self._run_seq}"
-        )
+        run_id = uuid5(_RUN_NS, f"{spec.context.workspace_id}:{spec.kind.value}:{self._run_seq}")
         view = RunView(
             run_id=run_id,
             request_id=spec.context.request_id,

@@ -145,29 +145,22 @@ def validate_tenant_seed_invariants(dataset: TenantSeedDataset) -> None:
     membership_pairs: set[tuple[UUID, UUID]] = set()
     for m in dataset.memberships:
         if m.workspace_id not in ws_ids:
-            raise ValueError(
-                f"Membership references unknown workspace_id: {m.workspace_id}"
-            )
+            raise ValueError(f"Membership references unknown workspace_id: {m.workspace_id}")
         if m.user_id not in user_ids:
             raise ValueError(f"Membership references unknown user_id: {m.user_id}")
         pair = (m.workspace_id, m.user_id)
         if pair in membership_pairs:
-            raise ValueError(
-                f"Duplicate membership for (workspace_id, user_id): {pair}"
-            )
+            raise ValueError(f"Duplicate membership for (workspace_id, user_id): {pair}")
         membership_pairs.add(pair)
         roles_present.add(m.role)
         user_ws_roles.setdefault(m.user_id, {})[m.workspace_id] = m.role
 
     required_roles = {Role.WORKSPACE_ADMIN, Role.CONTRIBUTOR, Role.KNOWLEDGE_USER}
     if not required_roles.issubset(roles_present):
-        raise ValueError(
-            f"Seed dataset missing roles: {required_roles - roles_present}"
-        )
+        raise ValueError(f"Seed dataset missing roles: {required_roles - roles_present}")
 
     has_cross_tenant_diff = any(
-        Role.WORKSPACE_ADMIN in ws_roles.values()
-        and Role.KNOWLEDGE_USER in ws_roles.values()
+        Role.WORKSPACE_ADMIN in ws_roles.values() and Role.KNOWLEDGE_USER in ws_roles.values()
         for ws_roles in user_ws_roles.values()
     )
     if not has_cross_tenant_diff:
@@ -179,9 +172,7 @@ def validate_tenant_seed_invariants(dataset: TenantSeedDataset) -> None:
     kb_owner: dict[UUID, UUID] = {}
     for kb in dataset.initial_kbs:
         if kb.workspace_id not in ws_ids:
-            raise ValueError(
-                f"Initial KB references unknown workspace_id: {kb.workspace_id}"
-            )
+            raise ValueError(f"Initial KB references unknown workspace_id: {kb.workspace_id}")
         if kb.kb_id in kb_owner:
             raise ValueError(f"Duplicate initial kb_id: {kb.kb_id}")
         kb_owner[kb.kb_id] = kb.workspace_id

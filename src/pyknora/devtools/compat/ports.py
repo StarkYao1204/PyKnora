@@ -162,15 +162,13 @@ class _RetrievalPort(Protocol):
     ) -> list[Evidence]: ...
 
 
-AuthzPort = resolve_contract_symbol("ports", "AuthzPort", _AuthzPort)
-ModelConfigPort = resolve_contract_symbol("ports", "ModelConfigPort", _ModelConfigPort)
-RunPort = resolve_contract_symbol("ports", "RunPort", _RunPort)
-ContentReader = resolve_contract_symbol("ports", "ContentReader", _ContentReader)
-IndexWritePort = resolve_contract_symbol("ports", "IndexWritePort", _IndexWritePort)
-ModelProviderPort = resolve_contract_symbol(
-    "ports", "ModelProviderPort", _ModelProviderPort
-)
-RetrievalPort = resolve_contract_symbol("ports", "RetrievalPort", _RetrievalPort)
+AuthzPort = resolve_contract_symbol("identity", "AuthzPort", _AuthzPort)
+ModelConfigPort = resolve_contract_symbol("models", "ModelConfigPort", _ModelConfigPort)
+RunPort = resolve_contract_symbol("runtime", "RunPort", _RunPort)
+ContentReader = resolve_contract_symbol("knowledge", "ContentReader", _ContentReader)
+IndexWritePort = resolve_contract_symbol("retrieval", "IndexWritePort", _IndexWritePort)
+ModelProviderPort = resolve_contract_symbol("models", "ModelProviderPort", _ModelProviderPort)
+RetrievalPort = resolve_contract_symbol("retrieval", "RetrievalPort", _RetrievalPort)
 
 STREAMLINED_PORTS: dict[str, type[Any]] = {
     "AuthzPort": AuthzPort,

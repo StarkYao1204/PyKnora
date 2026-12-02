@@ -1,6 +1,13 @@
-"""Shared document version references and source locations."""
+"""M3 知识库与文档生命周期的契约：文档版本引用、切片引用与原文定位，以及对外的端口。
 
-from typing import Literal, Self
+只放数据形状和端口签名，不放实现。别的模块需要这些类型时，从本文件 import。
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Awaitable
+from typing import Literal, Protocol, Self, runtime_checkable
 from uuid import UUID
 
 from pydantic import (
@@ -11,6 +18,8 @@ from pydantic import (
     StrictInt,
     model_validator,
 )
+
+from pyknora.contracts.identity import AuthContext, AuthorizedScope
 
 
 class VersionRef(BaseModel):
@@ -58,3 +67,19 @@ class SourceLocator(BaseModel):
         if self.bbox is not None and any(not 0 <= value <= 1 for value in self.bbox):
             raise ValueError("bbox coordinates must be between 0 and 1")
         return self
+
+
+@runtime_checkable
+class ContentReader(Protocol):
+    def active_scope(
+        self, scope: AuthorizedScope, tx: object | None = None
+    ) -> Awaitable[object]: ...
+
+    def get_excerpt(self, ctx: AuthContext, source_ref: object) -> Awaitable[object]: ...
+
+
+@runtime_checkable
+class ContentMaintenance(Protocol):
+    def schedule_workspace_cleanup(
+        self, ctx: AuthContext, workspace_id: uuid.UUID, tx: object | None = None
+    ) -> Awaitable[object]: ...

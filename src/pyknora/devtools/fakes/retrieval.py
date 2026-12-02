@@ -54,21 +54,13 @@ class FakeRetrievalPort:
                 continue
             if entry.ref.version_id not in active_versions:
                 continue
-            chunk = self._store.get_chunk(
-                ws_id, entry.ref.version_id, entry.ref.chunk_id
-            )
+            chunk = self._store.get_chunk(ws_id, entry.ref.version_id, entry.ref.chunk_id)
             if chunk is None:
                 continue
             vec_score = max(0.0, cosine_similarity(query_vec, entry.embedding))
             entry_tokens = {t.lower() for t in entry.keyword_tokens}
-            kw_overlap = (
-                len(query_terms & entry_tokens) / len(query_terms)
-                if query_terms
-                else 0.0
-            )
-            substring_bonus = (
-                0.5 if query.strip() and query.lower() in chunk.text.lower() else 0.0
-            )
+            kw_overlap = len(query_terms & entry_tokens) / len(query_terms) if query_terms else 0.0
+            substring_bonus = 0.5 if query.strip() and query.lower() in chunk.text.lower() else 0.0
             combined = round(0.5 * vec_score + 0.5 * kw_overlap + substring_bonus, 6)
             scored.append(
                 (
@@ -87,6 +79,5 @@ class FakeRetrievalPort:
 
         scored.sort(key=lambda item: (-item[0], item[1]))
         return [
-            item[2].model_copy(update={"rank": idx})
-            for idx, item in enumerate(scored, start=1)
+            item[2].model_copy(update={"rank": idx}) for idx, item in enumerate(scored, start=1)
         ]

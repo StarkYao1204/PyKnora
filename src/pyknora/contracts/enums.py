@@ -9,7 +9,7 @@ from __future__ import annotations
 from enum import Enum
 
 
-# ── A 域：身份、租户、模型配置、运行、审计 ──
+# ── identity / models / runtime 模块 ──
 class Role(str, Enum):
     WORKSPACE_ADMIN = "WORKSPACE_ADMIN"
     CONTRIBUTOR = "CONTRIBUTOR"
@@ -68,7 +68,7 @@ class HealthStatus(str, Enum):
     NOT_READY = "NOT_READY"
 
 
-# ── B 域：知识资产、任务与来源 ──
+# ── knowledge / ingestion 模块 ──
 class SourceType(str, Enum):
     FILE = "FILE"
     URL = "URL"
@@ -143,7 +143,7 @@ class DeletionTargetType(str, Enum):
     DOCUMENT = "DOCUMENT"
 
 
-# ── C 域：问答与引用 ──
+# ── qa / retrieval 模块 ──
 class AnswerKind(str, Enum):
     ANSWER = "ANSWER"
     REFUSAL = "REFUSAL"
@@ -151,7 +151,7 @@ class AnswerKind(str, Enum):
     NONE = "NONE"
 
 
-# ── D 域：识别质量 ──
+# ── ingestion 模块（识别质量）──
 class ReviewVerdict(str, Enum):
     PASS = "PASS"
     FALLBACK = "FALLBACK"

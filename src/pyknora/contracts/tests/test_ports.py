@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from pyknora.contracts.ports import AuthzPort, ModelConfigPort, RunPort
+from pyknora.contracts.identity import AuthzPort
+from pyknora.contracts.models import ModelConfigPort
+from pyknora.contracts.runtime import RunPort
 
 
 def test_authz_port_declares_contract_methods() -> None:

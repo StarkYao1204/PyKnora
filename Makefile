@@ -1,39 +1,41 @@
-# 统一入口：test-<域>、lint、up、migrate、seed
-# 状态：骨架占位，待实现。
-
+# 常用命令。PowerShell 版本见 scripts/*.ps1。
 .DEFAULT_GOAL := help
 
-.PHONY: help lint test-platform test-knowledge test-rag test-quality test-integration up down migrate seed
+.PHONY: help lint format test test-module migrate seed up down
 
 help:
-	@echo "lint / test-<域> / up / down / migrate / seed"
+	@echo "make lint              ruff format --check + ruff check + import-linter"
+	@echo "make format            ruff check --fix + ruff format（提交前跑一次）"
+	@echo "make test              全部测试"
+	@echo "make test-module M=identity    单个模块的测试"
+	@echo "make migrate           alembic upgrade head 并检查迁移单头"
+	@echo "make seed              双租户种子（内存模式演示）"
+	@echo "make up / make down    docker compose 启停"
 
 lint:
-	@echo "TODO: ruff + import-linter"
+	uv run ruff format --check .
+	uv run ruff check .
+	uv run lint-imports
 
-test-platform:
-	@echo "TODO: pytest src/pyknora/platform"
+format:
+	uv run ruff check --fix .
+	uv run ruff format .
 
-test-knowledge:
-	@echo "TODO: pytest src/pyknora/knowledge"
+test:
+	uv run pytest -q
 
-test-rag:
-	@echo "TODO: pytest src/pyknora/rag"
-
-test-quality:
-	@echo "TODO: pytest src/pyknora/quality"
-
-test-integration:
-	@echo "TODO: pytest integration-tests"
-
-up:
-	@echo "TODO: docker compose -f docker/docker-compose.yml up -d"
-
-down:
-	@echo "TODO: docker compose -f docker/docker-compose.yml down"
+test-module:
+	uv run pytest src/pyknora/modules/$(M) -q
 
 migrate:
-	@echo "TODO: alembic upgrade head"
+	uv run alembic upgrade head
+	uv run alembic heads
 
 seed:
-	@echo "TODO: 写入双租户种子"
+	uv run python -m pyknora.devtools.seeds.tenants --mode memory
+
+up:
+	docker compose -f docker/docker-compose.yml up -d
+
+down:
+	docker compose -f docker/docker-compose.yml down

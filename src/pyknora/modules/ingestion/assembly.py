@@ -22,7 +22,6 @@ from __future__ import annotations
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -39,7 +38,6 @@ from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.ingestion import ChunkPolicy
 from pyknora.contracts.knowledge import AttemptRef, JobPayloadV1
 from pyknora.contracts.models import ModelRuntime
-from pyknora.contracts.runtime import ExecutionBudget, ExecutionContext
 from pyknora.devtools.fakes.index_write import FakeIndexWritePort
 from pyknora.devtools.fakes.model_config import FakeModelConfigPort
 from pyknora.devtools.fakes.model_provider import FakeModelProviderPort
@@ -121,40 +119,6 @@ class InMemorySourceBytes:
         return self.raw
 
 
-class AuthContextEmbeddingAdapter:
-    """把 ``AuthContext`` 包成 ``ExecutionContext`` 后转发给嵌入端口实现。
-
-    契约 ``contracts/models.py:148`` 声明 ``embed_texts`` 首参是 ``AuthContext``，
-    但 devtools 的 ``FakeModelProviderPort`` 与真实 ``EmbeddingProvider`` 都读
-    ``ctx.auth.workspace_id``（即 ``ExecutionContext``）。在装配层做一次包装，
-    既不改共享契约、也不改 provider 和 ``service.py``；models 线统一签名后此适配可删。
-    Fake 与真实 provider 都能传进来，只要实现 ``embed_texts(ctx, texts, migration_plan)``。
-    只转发 A 侧实际调用的 ``embed_texts``，其余端口方法 A 不使用。
-    """
-
-    def __init__(self, inner: Any) -> None:
-        self._inner = inner
-
-    async def embed_texts(
-        self,
-        ctx: AuthContext,
-        texts: list[str] | tuple[str, ...],
-        migration_plan: Any = None,
-    ) -> Any:
-        exec_ctx = ExecutionContext(
-            auth=ctx,
-            run_id=uuid.uuid5(uuid.NAMESPACE_URL, f"pyknora/dev-run/{ctx.workspace_id}"),
-            budget=ExecutionBudget(
-                deadline_at=datetime.now(UTC) + timedelta(minutes=5),
-                remaining_steps=100,
-                remaining_tokens=10_000,
-                remaining_calls=100,
-            ),
-            attempt=None,
-        )
-        return await self._inner.embed_texts(exec_ctx, texts, migration_plan=migration_plan)
-
-
 # ── 装配件 ────────────────────────────────────────────────────────────────
 
 
@@ -229,9 +193,7 @@ def build_ingest_deps(
         ),
         status=ModelConfigStatus.ACTIVE,
     )
-    provider = model_provider or AuthContextEmbeddingAdapter(
-        FakeModelProviderPort(config, default_dimension=DEV_DIMENSION)
-    )
+    provider = model_provider or FakeModelProviderPort(config, default_dimension=DEV_DIMENSION)
 
     writer = index_writer or FakeIndexWritePort()
     if index_writer is None:

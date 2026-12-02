@@ -18,8 +18,12 @@ from pyknora.contracts.runtime import RunPort
 from pyknora.modules.identity.accounts.service import IdentityService
 from pyknora.modules.identity.adapters.authz import AuthzAdapter
 from pyknora.modules.identity.tenancy.service import TenancyService
+from pyknora.modules.knowledge.content_reader import ContentReaderAdapter
+from pyknora.modules.knowledge.service import DocumentService, KnowledgeService
+from pyknora.modules.knowledge.versioning import KnowledgePublisher, KnowledgeVersionJudge
 from pyknora.modules.models.adapters.model_config import ModelConfigAdapter
 from pyknora.modules.models.config.service import ModelConfigService
+from pyknora.modules.models.providers.embeddings import EmbeddingProvider
 from pyknora.modules.runtime.adapters.run import RunAdapter
 from pyknora.modules.runtime.service import RuntimeControlService
 from pyknora.settings import Settings
@@ -42,6 +46,12 @@ class Container:
     tenancy: TenancyService
     model_config_service: ModelConfigService
     runtime_control: RuntimeControlService
+    knowledge: KnowledgeService
+    documents: DocumentService
+    content_reader: ContentReaderAdapter
+    version_judge: KnowledgeVersionJudge
+    publisher: KnowledgePublisher
+    embedding_provider: EmbeddingProvider
     ingestion: IngestionRuntime
 
 
@@ -70,12 +80,14 @@ def build_container(settings: Settings) -> Container:
     )
     master_key = derive_master_key(master_key_raw)
     authz = AuthzAdapter(session_factory)
+    model_config = ModelConfigAdapter(session_factory, master_key)
+    ingestion = IngestionRuntime(session_factory, master_key)
     return Container(
         settings=settings,
         engine=engine,
         session_factory=session_factory,
         authz=authz,
-        model_config=ModelConfigAdapter(session_factory, master_key),
+        model_config=model_config,
         run=RunAdapter(session_factory),
         identity=IdentityService(session_factory, settings.session_ttl_seconds),
         tenancy=TenancyService(session_factory, authz),
@@ -83,5 +95,11 @@ def build_container(settings: Settings) -> Container:
             session_factory, master_key, settings.master_key_version
         ),
         runtime_control=RuntimeControlService(session_factory),
-        ingestion=IngestionRuntime(session_factory, master_key),
+        knowledge=KnowledgeService(session_factory, authz),
+        documents=DocumentService(session_factory, authz),
+        content_reader=ContentReaderAdapter(session_factory),
+        version_judge=KnowledgeVersionJudge(),
+        publisher=KnowledgePublisher(),
+        embedding_provider=ingestion._embedding_provider(),
+        ingestion=ingestion,
     )

@@ -44,6 +44,8 @@ services:
 
   db:
     image: pgvector/pgvector:pg17
+    ports:
+      - "5432:5432"
     environment:
       POSTGRES_USER: pyknora
       POSTGRES_PASSWORD: pyknora

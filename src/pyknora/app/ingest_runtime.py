@@ -20,10 +20,7 @@ from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.ingestion import ChunkPolicy
 from pyknora.contracts.knowledge import JobPayloadV1
 from pyknora.contracts.models import EmbeddingMigrationPlan, ModelRuntime
-from pyknora.modules.ingestion.assembly import (
-    DEFAULT_POLICY,
-    AuthContextEmbeddingAdapter,
-)
+from pyknora.modules.ingestion.assembly import DEFAULT_POLICY
 from pyknora.modules.ingestion.chunking import TextChunker
 from pyknora.modules.ingestion.parsing import TextParser
 from pyknora.modules.ingestion.postgres import (
@@ -35,6 +32,7 @@ from pyknora.modules.ingestion.postgres import (
     connection_for,
 )
 from pyknora.modules.ingestion.tasks import TaskDeps, TaskOutcome
+from pyknora.modules.knowledge.versioning import KnowledgeVersionJudge
 from pyknora.modules.models.adapters.model_config import ModelConfigAdapter
 from pyknora.modules.models.providers.embeddings import EmbeddingProvider
 from pyknora.modules.retrieval.adapters.index_write import PostgresIndexWriter
@@ -67,7 +65,7 @@ class IngestionRuntime:
         self._policy = policy or DEFAULT_POLICY
         self._model_config = ModelConfigAdapter(session_factory, master_key)
 
-    def _embedding_provider(self) -> AuthContextEmbeddingAdapter:
+    def _embedding_provider(self) -> EmbeddingProvider:
         """真实 provider 读库里的生效 Mock 配置；装配层负责把字符串型号转成枚举。"""
 
         async def get_runtime(
@@ -79,8 +77,7 @@ class IngestionRuntime:
                 workspace_id, ModelType(kind), migration_plan
             )
 
-        # provider 需要 ExecutionContext，而 service 按契约传 AuthContext → 包一层。
-        return AuthContextEmbeddingAdapter(EmbeddingProvider(get_runtime))
+        return EmbeddingProvider(get_runtime)
 
     def build_deps(self, payload: JobPayloadV1, connection: Any) -> TaskDeps:
         """所有零件注入真实实现；``connection`` 即贯穿全流程的 tx。"""
@@ -101,7 +98,7 @@ class IngestionRuntime:
             generation_resolver=PostgresGenerationResolver(),
             source_bytes=PostgresSourceBytes(),
             tokenize=self._tokenize,
-            version_judge=None,
+            version_judge=KnowledgeVersionJudge(),
             publisher=PostgresPublisher(),
         )
 

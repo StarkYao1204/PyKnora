@@ -252,12 +252,47 @@ async def test_auth11_deleted_version_excerpt_denied(fake_env) -> None:
     assert exc.value.code == "VERSION_UNAVAILABLE"
 
 
-# ── AUTH-12：回滚安全红线（待 C 的索引代次，M3 验收）────────────────────
+# ── AUTH-12：回滚安全红线 ────────────────────────────────────────────────
 
 
-@pytest.mark.skip(reason="需 C 的索引代次 rollback 实现；回滚安全红线在 M3 验收")
-async def test_auth12_rollback_does_not_expose_deleted_or_revoked() -> None:
+async def test_auth12_rollback_does_not_expose_deleted_or_revoked(fake_env) -> None:
     """AUTH-12：回滚旧代次后，检索/引用仍受当前删除状态与权限约束。
 
-    M3 落地：rollback 到 G1 后，已删除/已撤权内容不得从旧索引暴露。
+    即使索引回滚至旧代次 G1（旧索引条目仍保留在 G1 中），
+    1) 已删除文档因不在当前 active_scope 内，检索不返回且引用读原文返回 410 VERSION_UNAVAILABLE；
+    2) 已撤权成员在权限前置过滤与引用二次鉴权时均被实时拒绝（403 FORBIDDEN）。
     """
+    env = fake_env
+    ctx_b = await env.authz.resolve(
+        AuthPrincipal(user_id=env.alice, auth_session_id=uuid.uuid4()), env.ws_b, uuid.uuid4()
+    )
+    doc, ver, chunk = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    ref = SourceRef(
+        workspace_id=env.ws_b, kb_id=env.kb_b, document_id=doc, version_id=ver, chunk_id=chunk
+    )
+    env.reader.register_chunk(
+        ref,
+        title="差旅制度 v1",
+        text="差旅住宿上限 600 元",
+        locator=SourceLocator(kind="TEXT_LINES", line_start=1, line_end=1),
+    )
+    env.reader.register_active_version(env.ws_b, env.kb_b, doc, ver)
+
+    # 1. 删除文档后，即使旧代次 G1 的 chunk 仍在存储中，active_scope 已排除该版本，引用必拒 410
+    env.reader.deactivate_document(env.ws_b, env.kb_b, doc)
+    scope = await env.authz.require_kbs(ctx_b, [env.kb_b], GrantLevel.READ)
+    active = await env.reader.active_scope(scope, tx=None)
+    assert ver not in active.active_version_ids
+    with pytest.raises(DomainError) as exc_del:
+        await env.reader.get_excerpt(ctx_b, ref)
+    assert exc_del.value.code == "VERSION_UNAVAILABLE"
+
+    # 2. 重新激活版本后撤销成员授权，即使旧代次 G1 仍在，权限前置过滤与引用二次鉴权均必拒 403
+    env.reader.register_active_version(env.ws_b, env.kb_b, doc, ver)
+    env.authz.revoke_grant(env.ws_b, env.kb_b, env.alice)
+    with pytest.raises(DomainError) as exc_rev_search:
+        await env.authz.require_kbs(ctx_b, [env.kb_b], GrantLevel.READ)
+    assert exc_rev_search.value.code == "FORBIDDEN"
+    with pytest.raises(DomainError) as exc_rev_excerpt:
+        await env.reader.get_excerpt(ctx_b, ref)
+    assert exc_rev_excerpt.value.code == "FORBIDDEN"

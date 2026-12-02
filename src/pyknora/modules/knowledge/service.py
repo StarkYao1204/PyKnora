@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
@@ -30,7 +31,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
 
-from pyknora.contracts.enums import VersionStatus
+from pyknora.contracts.common import Ack
+from pyknora.contracts.enums import GrantLevel, VersionStatus
 from pyknora.contracts.identity import AuthContext, AuthzPort
 from pyknora.contracts.knowledge import DocumentView, KbView, VersionView
 from pyknora.modules.knowledge.models import Document, DocumentVersion, KnowledgeBase, Source
@@ -65,10 +67,14 @@ class KnowledgeService:
         self,
         session_factory: sessionmaker[AsyncSession],
         authz: AuthzPort,
+        *,
+        on_kb_deleted: Callable[[uuid.UUID, uuid.UUID, AsyncSession], Awaitable[None]] | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._authz = authz
         self._kb = KnowledgeBaseRepository()
+        self._docs = DocumentRepository()
+        self._on_kb_deleted = on_kb_deleted
 
     @asynccontextmanager
     async def _tx(self):
@@ -97,6 +103,7 @@ class KnowledgeService:
         待 D 侧补充端口后接入（见模块 docstring【遗留】）。
         """
         kb_id = uuid.uuid4()  # 先定主键，供 grant_creator 登记库归属
+        await self._authz.require_can_create_knowledge_base(ctx)
         async with self._tx() as db:
             # 1. 登记授权：grant_creator 写入 KbAccess（MANAGE 级），
             #    经 transaction_from(db) 复用本事务连接，与下方落库同提交/回滚。
@@ -146,6 +153,7 @@ class KnowledgeService:
             kb = await self._kb.get(db, kb_id)
             if kb is None or kb.deleted_at is not None or kb.workspace_id != ctx.workspace_id:
                 raise not_found("知识库不存在。")
+            await self._authz.require_kbs(ctx, [kb_id], GrantLevel.WRITE)
             if name is not None and name != kb.name:
                 existing = await self._kb.get_active_by_name(db, ctx.workspace_id, name)
                 if existing is not None and existing.kb_id != kb_id:
@@ -155,6 +163,38 @@ class KnowledgeService:
                 kb.description = description
             await db.flush()
         return _to_view(kb)
+
+    async def delete_knowledge_base(
+        self,
+        ctx: AuthContext,
+        kb_id: uuid.UUID,
+        *,
+        confirm: bool = False,
+    ) -> Ack:
+        """安全级联删除知识库：需 MANAGE 权限，非空时需 confirm=True 二次确认。
+
+        删除生效后立即软删知识库与关联文档，阻断列表、检索与引用访问，并触发索引清理回调。
+        """
+        await self._authz.require_kbs(ctx, [kb_id], GrantLevel.MANAGE)
+        now = datetime.now(UTC)
+        async with self._tx() as db:
+            kb = await self._kb.get(db, kb_id)
+            if kb is None or kb.deleted_at is not None or kb.workspace_id != ctx.workspace_id:
+                raise not_found("知识库不存在。")
+            active_docs = await self._docs.list_active(db, kb_id)
+            if active_docs and not confirm:
+                raise conflict(
+                    "KB_DELETE_CONFIRM_REQUIRED",
+                    "知识库非空，删除前请确认（confirm=true）。",
+                )
+            for doc in active_docs:
+                doc.deleted_at = now
+                doc.active_version_id = None
+            kb.deleted_at = now
+            await db.flush()
+            if self._on_kb_deleted is not None:
+                await self._on_kb_deleted(ctx.workspace_id, kb_id, db)
+        return Ack(ok=True)
 
 
 def _to_document_view(doc: Document) -> DocumentView:
@@ -189,8 +229,13 @@ class DocumentService:
     本类只保证「文档 + 版本」落库闭环。仓储层不校验权限（由上层经 AuthzPort 完成）。
     """
 
-    def __init__(self, session_factory: sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        session_factory: sessionmaker[AsyncSession],
+        authz: AuthzPort | None = None,
+    ) -> None:
         self._session_factory = session_factory
+        self._authz = authz
         self._docs = DocumentRepository()
         self._versions = VersionRepository()
         self._sources = SourceRepository()
@@ -217,6 +262,8 @@ class DocumentService:
         source_type: str,
     ) -> DocumentView:
         """创建逻辑文档；同库同标题唯一（409）。workspace_id 取自 ctx。"""
+        if self._authz is not None:
+            await self._authz.require_kbs(ctx, [kb_id], GrantLevel.WRITE)
         async with self._tx() as db:
             existing = await self._docs.get_active_by_title(db, kb_id, title)
             if existing is not None:
@@ -237,10 +284,14 @@ class DocumentService:
             doc = await self._docs.get(db, document_id)
             if doc is None or doc.deleted_at is not None or doc.workspace_id != ctx.workspace_id:
                 raise not_found("文档不存在。")
+            if self._authz is not None:
+                await self._authz.require_kbs(ctx, [doc.kb_id], GrantLevel.READ)
         return _to_document_view(doc)
 
     async def list_documents(self, ctx: AuthContext, kb_id: uuid.UUID) -> list[DocumentView]:
         """列出知识库内的所有未删除文档（第一阶段全量返回）。"""
+        if self._authz is not None:
+            await self._authz.require_kbs(ctx, [kb_id], GrantLevel.READ)
         async with self._tx() as db:
             rows = await self._docs.list_active(db, kb_id)
         return [_to_document_view(doc) for doc in rows]
@@ -268,6 +319,8 @@ class DocumentService:
             doc = await self._docs.get(db, document_id)
             if doc is None or doc.deleted_at is not None or doc.workspace_id != ctx.workspace_id:
                 raise not_found("文档不存在。")
+            if self._authz is not None:
+                await self._authz.require_kbs(ctx, [doc.kb_id], GrantLevel.WRITE)
             version = DocumentVersion(
                 version_id=uuid.uuid4(),
                 document_id=document_id,
@@ -297,18 +350,19 @@ class DocumentService:
             doc = await self._docs.get(db, document_id)
             if doc is None or doc.deleted_at is not None or doc.workspace_id != ctx.workspace_id:
                 raise not_found("文档不存在。")
+            if self._authz is not None:
+                await self._authz.require_kbs(ctx, [doc.kb_id], GrantLevel.READ)
             rows = await self._versions.list_by_document(db, document_id)
         return [_to_version_view(v) for v in rows]
 
     async def delete_document(self, ctx: AuthContext, document_id: uuid.UUID) -> None:
-        """软删除文档（标记 deleted_at，立即屏蔽普通访问）。
-
-        仅做 B 自己的软删除；跨模块级联（阻断在途任务、通知 C 清索引）依赖
-        ContentMaintenance 回调，留待 M1 联调接入。
-        """
+        """软删除文档（标记 deleted_at，立即屏蔽普通访问）。"""
         async with self._tx() as db:
             doc = await self._docs.get(db, document_id)
             if doc is None or doc.deleted_at is not None or doc.workspace_id != ctx.workspace_id:
                 raise not_found("文档不存在。")
+            if self._authz is not None:
+                await self._authz.require_kbs(ctx, [doc.kb_id], GrantLevel.WRITE)
             doc.deleted_at = datetime.now(UTC)
+            doc.active_version_id = None
             await db.flush()

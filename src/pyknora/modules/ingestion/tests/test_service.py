@@ -1,8 +1,9 @@
-"""A 侧编排单测：只验证 service 自身逻辑，不起数据库、不依赖真实模型。
+"""A 侧编排单测：验证嵌入 → 构造条目 → 写索引，不起真实数据库。
 
-嵌入端口用轻量桩，按契约签名返回 EmbeddingBatch； FakeModelProviderPort 要求
-ExecutionContext，而 service 按契约传 AuthContext，两者当前不一致（联调时由
-models 线统一），故这里用桩隔离，避免把别的线的接口波动带进 A 的单测。
+嵌入端口用轻量桩（FakeModelProviderPort 要 ExecutionContext，service 按契约传
+AuthContext，两者当前不一致，故用桩隔离，见 service.py 注释）。
+索引端口用真正的 FakeIndexWritePort：它有 attempt 门禁与稳定键幂等，
+和真实 PostgresIndexWriter 语义一致。
 """
 
 from uuid import uuid4
@@ -11,9 +12,11 @@ import pytest
 
 from pyknora.contracts.identity import ActorType, AuthContext
 from pyknora.contracts.ingestion import TextChunk
-from pyknora.contracts.knowledge import VersionRef
+from pyknora.contracts.knowledge import AttemptRef, VersionRef
 from pyknora.contracts.models import EmbeddingBatch
-from pyknora.modules.ingestion.service import build_entries
+from pyknora.devtools.fakes.faults import FaultInjector, FaultRule
+from pyknora.devtools.fakes.index_write import FakeIndexWritePort
+from pyknora.modules.ingestion.service import build_entries, ingest_entries
 
 
 class StubEmbeddingProvider:
@@ -98,8 +101,76 @@ async def test_vector_count_mismatch_raises():
         await build_entries(_ctx(), _ref(), _chunks(3), provider, _tokenize)
 
 
-async def test_no_index_write_side_effect():
-    """A 侧只产出条目，不触碰索引端口；用无 index_writer 参数即可证明。"""
-    provider = StubEmbeddingProvider()
-    entries = await build_entries(_ctx(), _ref(), _chunks(2), provider, _tokenize)
-    assert all(hasattr(e, "embedding") for e in entries)
+def _attempt(ref: VersionRef) -> AttemptRef:
+    """attempt 与 ref 共用工作区、target_id 指向版本，满足写入端口的门禁校验。"""
+    return AttemptRef(
+        workspace_id=ref.workspace_id,
+        job_id=uuid4(),
+        attempt_id=uuid4(),
+        attempt_no=1,
+        target_id=ref.version_id,
+    )
+
+
+async def test_ingest_entries_writes_to_index():
+    provider, writer = StubEmbeddingProvider(), FakeIndexWritePort()
+    ref = _ref()
+    attempt = _attempt(ref)
+    writer.set_valid_attempt(attempt)
+
+    written = await ingest_entries(
+        _ctx(), ref, attempt, uuid4(), _chunks(3), provider, _tokenize, writer, object()
+    )
+
+    assert written == 3
+    assert len(writer.store.list_entries(workspace_id=ref.workspace_id)) == 3
+
+
+async def test_ingest_entries_is_idempotent_on_repeat():
+    """同版本同切片重投：稳定 chunk_id + 幂等 upsert，条数不增长。"""
+    provider, writer = StubEmbeddingProvider(), FakeIndexWritePort()
+    ref, generation_id = _ref(), uuid4()
+    attempt = _attempt(ref)
+    writer.set_valid_attempt(attempt)
+
+    for _ in range(2):
+        await ingest_entries(
+            _ctx(), ref, attempt, generation_id, _chunks(3), provider, _tokenize, writer, object()
+        )
+
+    assert len(writer.store.list_entries(workspace_id=ref.workspace_id)) == 3
+
+
+async def test_ingest_entries_rejects_stale_attempt():
+    """尝试失效：写入端口抛 INVALID_STATE，索引里不落任何条目。"""
+    provider, writer = StubEmbeddingProvider(), FakeIndexWritePort()
+    ref = _ref()
+    attempt = _attempt(ref)
+    # 故意不 set_valid_attempt → 门禁判定为过期
+
+    from pyknora.contracts.errors import ErrorCode  # ★ 局部导入，仅此一处用到
+
+    with pytest.raises(Exception) as exc_info:
+        await ingest_entries(
+            _ctx(), ref, attempt, uuid4(), _chunks(2), provider, _tokenize, writer, object()
+        )
+    assert getattr(exc_info.value, "code", None) == ErrorCode.INVALID_STATE.value
+    assert writer.store.list_entries(workspace_id=ref.workspace_id) == []
+
+
+async def test_ingest_entries_fault_leaves_no_partial_index():
+    """索引环节注入故障：抛错，store 无半成品。"""
+    faults = FaultInjector()
+    faults.add_rule(
+        FaultRule(port="IndexWritePort", method="upsert_pending", error_code="UPSTREAM_UNAVAILABLE")
+    )
+    provider, writer = StubEmbeddingProvider(), FakeIndexWritePort(fault_injector=faults)
+    ref = _ref()
+    attempt = _attempt(ref)
+    writer.set_valid_attempt(attempt)
+
+    with pytest.raises(Exception):
+        await ingest_entries(
+            _ctx(), ref, attempt, uuid4(), _chunks(2), provider, _tokenize, writer, object()
+        )
+    assert writer.store.list_entries(workspace_id=ref.workspace_id) == []

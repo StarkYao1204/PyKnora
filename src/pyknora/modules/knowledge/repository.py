@@ -41,9 +41,7 @@ class KnowledgeBaseRepository:
         await db.flush()
         return kb
 
-    async def list_active(
-        self, db: AsyncSession, workspace_id: uuid.UUID
-    ) -> list[KnowledgeBase]:
+    async def list_active(self, db: AsyncSession, workspace_id: uuid.UUID) -> list[KnowledgeBase]:
         """列出工作区下所有未删除知识库。
 
         第一阶段不做分页，直接全量返回（列表量小）；

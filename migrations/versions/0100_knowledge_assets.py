@@ -18,7 +18,9 @@ def upgrade() -> None:
         sa.Column("name", sa.String(255), nullable=False),
         sa.Column("description", sa.String(1024), nullable=True),
         sa.Column("deleted_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.UniqueConstraint("workspace_id", "name", name="uq_kb_workspace_name"),
     )
     op.create_table(
@@ -30,7 +32,9 @@ def upgrade() -> None:
         sa.Column("source_type", sa.String(32), nullable=False),
         sa.Column("active_version_id", sa.Uuid(), nullable=True),
         sa.Column("deleted_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
     )
     op.create_table(
         "document_versions",
@@ -39,7 +43,9 @@ def upgrade() -> None:
         sa.Column("version_no", sa.Integer(), nullable=False),
         sa.Column("content_sha256", sa.String(64), nullable=False),
         sa.Column("status", sa.String(32), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.UniqueConstraint("document_id", "content_sha256", name="uq_version_document_hash"),
     )
     op.create_table(
@@ -52,7 +58,9 @@ def upgrade() -> None:
         sa.Column("source_type", sa.String(32), nullable=False),
         sa.Column("locator", sa.JSON(), nullable=True),
         sa.Column("imported_by", sa.Uuid(), nullable=False),
-        sa.Column("imported_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "imported_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.Column("content_sha256", sa.String(64), nullable=False),
     )
 

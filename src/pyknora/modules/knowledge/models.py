@@ -19,9 +19,7 @@ class KnowledgeBase(Base):
     """工作区下的知识库；同工作区名称唯一，删除态立即阻断普通访问。"""
 
     __tablename__ = "knowledge_bases"
-    __table_args__ = (
-        UniqueConstraint("workspace_id", "name", name="uq_kb_workspace_name"),
-    )
+    __table_args__ = (UniqueConstraint("workspace_id", "name", name="uq_kb_workspace_name"),)
 
     kb_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)

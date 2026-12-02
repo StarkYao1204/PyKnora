@@ -1,8 +1,8 @@
-"""knowledge 切片夹具：SQLite 内存库、AuthzAdapter、KnowledgeService。
+"""knowledge 切片夹具：SQLite 内存库 + FakeAuthzPort + KnowledgeService。
 
-沿用 identity/tenancy/tests 的夹具模式：SQLite 内存库 + StaticPool，经
-``import_module_tables()`` 注册全量 ORM 表后 ``create_all`` 建表，不跑 Alembic
-迁移（迁移链由单独的迁移测试负责，单元切片只看业务行为）。
+跨模块协作只经 contracts/ 的端口与类型；授权依赖用 devtools 的 FakeAuthzPort
+（内存实现，符合 AuthzPort 契约），不 import identity 模块的实现，避免违反
+import-linter 的「模块互不导入」护栏。数据库只建 knowledge 域的表。
 """
 
 from __future__ import annotations
@@ -16,18 +16,15 @@ from sqlalchemy.pool import StaticPool
 
 from pyknora.contracts.enums import ActorType, Role
 from pyknora.contracts.identity import AuthContext
-from pyknora.modules.identity.adapters.authz import AuthzAdapter
+from pyknora.devtools.fakes.authz import FakeAuthzPort
+from pyknora.modules.knowledge import models as knowledge_models  # noqa: F401
 from pyknora.modules.knowledge.service import KnowledgeService
-from pyknora.shared.db.metadata import import_module_tables
+from pyknora.shared.db.base import Base
 
 
 @pytest.fixture
 async def session_factory():
-    """SQLite 内存库 + 全量表，供 service 与 authz 共用同一连接池。"""
-    # 先导入全部模块的表定义，确保 KnowledgeBase/KbAccess 等已注册进 Base.metadata
-    import_module_tables()
-    from pyknora.shared.db.base import Base
-
+    """SQLite 内存库，仅建 knowledge 域的表（授权走内存 Fake，不落库）。"""
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",
         poolclass=StaticPool,
@@ -41,9 +38,9 @@ async def session_factory():
 
 
 @pytest.fixture
-def authz(session_factory) -> AuthzAdapter:
-    """真实 AuthzAdapter：grant_creator 写入 KbAccess 授权走真实实现。"""
-    return AuthzAdapter(session_factory)
+def authz() -> FakeAuthzPort:
+    """内存 FakeAuthzPort：grant_creator 校验成员 can_create_kb 并登记 MANAGE 授权。"""
+    return FakeAuthzPort()
 
 
 @pytest.fixture
@@ -57,7 +54,7 @@ def make_ctx(
     workspace_id: uuid.UUID | None = None,
     role: Role = Role.WORKSPACE_ADMIN,
 ) -> AuthContext:
-    """构造最小可用的 AuthContext（不经过 resolve，直接由测试指定角色）。"""
+    """构造最小可用的 AuthContext（不经 resolve，直接由测试指定角色）。"""
     return AuthContext(
         request_id=uuid.uuid4(),
         actor_type=ActorType.USER,

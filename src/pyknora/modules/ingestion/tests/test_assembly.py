@@ -53,6 +53,7 @@ async def test_assembly_runs_full_pipeline_via_discovered_handler():
         IngestStage.CHUNK,
         IngestStage.EMBED,
         IngestStage.INDEX,
+        IngestStage.PUBLISH,
         IngestStage.DONE,
     )
     entries = assembly.index_writer.query_entries(workspace_id=payload.workspace_id)

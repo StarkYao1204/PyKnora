@@ -122,16 +122,17 @@ class InMemorySourceBytes:
 
 
 class AuthContextEmbeddingAdapter:
-    """把 ``AuthContext`` 包成 ``ExecutionContext`` 后转发给 devtools 的嵌入 Fake。
+    """把 ``AuthContext`` 包成 ``ExecutionContext`` 后转发给嵌入端口实现。
 
     契约 ``contracts/models.py:148`` 声明 ``embed_texts`` 首参是 ``AuthContext``，
-    但 ``FakeModelProviderPort`` 与真实 ``EmbeddingProvider`` 都读
+    但 devtools 的 ``FakeModelProviderPort`` 与真实 ``EmbeddingProvider`` 都读
     ``ctx.auth.workspace_id``（即 ``ExecutionContext``）。在装配层做一次包装，
-    既不改共享契约、也不改 devtools 和 ``service.py``；models 线统一签名后此适配可删。
+    既不改共享契约、也不改 provider 和 ``service.py``；models 线统一签名后此适配可删。
+    Fake 与真实 provider 都能传进来，只要实现 ``embed_texts(ctx, texts, migration_plan)``。
     只转发 A 侧实际调用的 ``embed_texts``，其余端口方法 A 不使用。
     """
 
-    def __init__(self, inner: FakeModelProviderPort) -> None:
+    def __init__(self, inner: Any) -> None:
         self._inner = inner
 
     async def embed_texts(

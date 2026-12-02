@@ -12,6 +12,8 @@ from pyknora.contracts.retrieval import SearchEntry
 from pyknora.modules.retrieval.index_writer import delete_version_entries, upsert_entries
 
 if TYPE_CHECKING:
+    from uuid import UUID
+
     from pyknora.contracts.knowledge import AttemptRef, VersionRef
 
 
@@ -27,6 +29,7 @@ class PostgresIndexWriter:
     async def upsert_pending(
         self,
         attempt: AttemptRef,
+        generation_id: UUID,
         entries: Sequence[SearchEntry],
         tx: object,
         migration_plan: EmbeddingMigrationPlan | None = None,
@@ -67,7 +70,9 @@ class PostgresIndexWriter:
 
         # B 的回调在同一事务中复核并锁定当前尝试及其文档版本。
         await self._assert_current_attempt(attempt, first, tx)
-        return await upsert_entries(self._connection_for(tx), entries)
+        return await upsert_entries(self._connection_for(tx), generation_id, entries)
 
-    async def delete_version(self, ref: VersionRef, tx: object) -> int:
-        return await delete_version_entries(self._connection_for(tx), ref)
+    async def delete_version(
+        self, ref: VersionRef, tx: object, generation_id: UUID | None = None
+    ) -> int:
+        return await delete_version_entries(self._connection_for(tx), ref, generation_id)

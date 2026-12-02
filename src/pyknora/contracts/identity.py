@@ -117,6 +117,10 @@ class AuthzPort(Protocol):
         self, ctx: AuthContext, kb_id: uuid.UUID, tx: object | None = None
     ) -> Awaitable[KbGrantView]: ...
 
+    def require_can_create_knowledge_base(
+        self, ctx: AuthContext, tx: object | None = None
+    ) -> Awaitable[None]: ...
+
 
 @runtime_checkable
 class ChatScopePort(Protocol):

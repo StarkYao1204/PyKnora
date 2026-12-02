@@ -209,3 +209,14 @@ class FakeAuthzPort:
             user_id=ctx.actor_id,
             level=GrantLevel.MANAGE,
         )
+
+    async def require_can_create_knowledge_base(
+        self,
+        ctx: AuthContext,
+        tx: Any = None,
+    ) -> None:
+        del tx
+        self._faults.maybe_trigger("AuthzPort", "require_can_create_knowledge_base")
+        member = self._members.get((ctx.workspace_id, ctx.actor_id))
+        if member is None or not member.can_create_kb:
+            raise DomainError("FORBIDDEN", "Actor is not allowed to create knowledge bases.")

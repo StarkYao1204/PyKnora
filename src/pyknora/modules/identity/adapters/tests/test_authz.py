@@ -15,7 +15,9 @@ from pyknora.modules.identity.accounts.repository import utc_now
 from pyknora.modules.identity.tenancy.models import KbAccess, Workspace, WorkspaceMember
 
 
-async def _seed(session_factory, *, role: str, level: str | None = None):
+async def _seed(
+    session_factory, *, role: str, level: str | None = None, can_create_kb: bool = False
+):
     user_id = uuid.uuid4()
     ws_id = uuid.uuid4()
     kb_id = uuid.uuid4()
@@ -29,7 +31,11 @@ async def _seed(session_factory, *, role: str, level: str | None = None):
             )
         )
         session.add(Workspace(workspace_id=ws_id, name="ws"))
-        session.add(WorkspaceMember(workspace_id=ws_id, user_id=user_id, role=role))
+        session.add(
+            WorkspaceMember(
+                workspace_id=ws_id, user_id=user_id, role=role, can_create_kb=can_create_kb
+            )
+        )
         if level is not None:
             session.add(KbAccess(workspace_id=ws_id, kb_id=kb_id, user_id=user_id, level=level))
         await session.commit()
@@ -118,3 +124,38 @@ async def test_use_capped_to_read(session_factory, authz) -> None:
     await authz.require_kbs(ctx, [kb_id], GrantLevel.READ)
     with pytest.raises(DomainError):
         await authz.require_kbs(ctx, [kb_id], GrantLevel.WRITE)
+
+
+async def test_admin_can_create_knowledge_base(session_factory, authz) -> None:
+    user_id, ws_id, _ = await _seed(session_factory, role="WORKSPACE_ADMIN")
+    await authz.require_can_create_knowledge_base(_ctx(user_id, ws_id, Role.WORKSPACE_ADMIN))
+
+
+async def test_contributor_with_flag_can_create_knowledge_base(session_factory, authz) -> None:
+    user_id, ws_id, _ = await _seed(session_factory, role="CONTRIBUTOR", can_create_kb=True)
+    await authz.require_can_create_knowledge_base(_ctx(user_id, ws_id, Role.CONTRIBUTOR))
+
+
+async def test_contributor_without_flag_cannot_create_knowledge_base(
+    session_factory, authz
+) -> None:
+    user_id, ws_id, _ = await _seed(session_factory, role="CONTRIBUTOR", can_create_kb=False)
+    with pytest.raises(DomainError) as exc:
+        await authz.require_can_create_knowledge_base(_ctx(user_id, ws_id, Role.CONTRIBUTOR))
+    assert exc.value.code == "FORBIDDEN"
+
+
+async def test_user_cannot_create_knowledge_base(session_factory, authz) -> None:
+    user_id, ws_id, _ = await _seed(session_factory, role="KNOWLEDGE_USER", can_create_kb=True)
+    with pytest.raises(DomainError) as exc:
+        await authz.require_can_create_knowledge_base(_ctx(user_id, ws_id, Role.KNOWLEDGE_USER))
+    assert exc.value.code == "FORBIDDEN"
+
+
+async def test_non_member_cannot_create_knowledge_base(session_factory, authz) -> None:
+    user_id, _, _ = await _seed(session_factory, role="WORKSPACE_ADMIN")
+    with pytest.raises(DomainError) as exc:
+        await authz.require_can_create_knowledge_base(
+            _ctx(user_id, uuid.uuid4(), Role.WORKSPACE_ADMIN)
+        )
+    assert exc.value.code == "FORBIDDEN"

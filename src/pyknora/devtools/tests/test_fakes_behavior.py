@@ -233,6 +233,7 @@ async def test_index_write_embedding_retrieval_and_migration_isolation() -> None
         version_id=ver_id,
         chunk_id=chunk_id,
     )
+    tx = object()
     entry = SearchEntry(
         ref=ref,
         embedding_config_id=cfg_v1,
@@ -243,12 +244,12 @@ async def test_index_write_embedding_retrieval_and_migration_isolation() -> None
 
     # Stale/unregistered attempt is rejected.
     with pytest.raises(DomainError) as stale_err:
-        await index_writer.upsert_pending(attempt, [entry])
+        await index_writer.upsert_pending(attempt, [entry], tx)
     assert stale_err.value.code == "INVALID_STATE"
 
     index_writer.set_valid_attempt(attempt)
-    assert await index_writer.upsert_pending(attempt, [entry]) == 1
-    assert await index_writer.upsert_pending(attempt, [entry]) == 1
+    assert await index_writer.upsert_pending(attempt, [entry], tx) == 1
+    assert await index_writer.upsert_pending(attempt, [entry], tx) == 1
     assert len(index_writer.query_entries(workspace_id=ws_a, version_id=ver_id)) == 1
 
     reader.register_chunk(
@@ -260,7 +261,7 @@ async def test_index_write_embedding_retrieval_and_migration_isolation() -> None
     reader.register_active_version(ws_a, kb_a, doc_id, ver_id)
 
     scope = await authz.require_kbs(ctx, [kb_a], GrantLevel.READ)
-    active_scope = await reader.active_scope(scope)
+    active_scope = await reader.active_scope(scope, None)
     hits = await retrieval.hybrid_search(active_scope, "住宿费 500", budget)
     assert len(hits) == 1
     assert hits[0].ref.version_id == ver_id
@@ -300,7 +301,10 @@ async def test_index_write_embedding_retrieval_and_migration_isolation() -> None
 
     # Deleting version removes index entries.
     deleted = await index_writer.delete_version(
-        VersionRef(workspace_id=ws_a, kb_id=kb_a, document_id=doc_id, version_id=ver_id)
+        VersionRef(
+            workspace_id=ws_a, kb_id=kb_a, document_id=doc_id, version_id=ver_id
+        ),
+        tx,
     )
     assert deleted == 1
     assert index_writer.query_entries(workspace_id=ws_a, version_id=ver_id) == []

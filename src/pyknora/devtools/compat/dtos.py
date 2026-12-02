@@ -225,6 +225,11 @@ class _SourceLocator(_StrictModel):
         return self
 
 
+VersionRef = resolve_contract_symbol("knowledge", "VersionRef", _VersionRef)
+SourceRef = resolve_contract_symbol("knowledge", "SourceRef", _SourceRef)
+SourceLocator = resolve_contract_symbol("knowledge", "SourceLocator", _SourceLocator)
+
+
 class _HighlightRange(_StrictModel):
     start: int = Field(ge=0)
     end: int = Field(ge=0)
@@ -237,9 +242,9 @@ class _HighlightRange(_StrictModel):
 
 
 class _SourceExcerpt(_StrictModel):
-    ref: _SourceRef
+    ref: SourceRef
     title: str
-    locator: _SourceLocator
+    locator: SourceLocator
     text: str
     highlight_ranges: list[_HighlightRange] = Field(default_factory=list)
 
@@ -265,7 +270,7 @@ class _EmbeddingBatch(_StrictModel):
 
 
 class _SearchEntry(_StrictModel):
-    ref: _SourceRef
+    ref: SourceRef
     embedding_config_id: UUID
     dimension: int = Field(ge=1)
     embedding: list[float]
@@ -281,9 +286,9 @@ class _SearchEntry(_StrictModel):
 
 
 class _Evidence(_StrictModel):
-    ref: _SourceRef
+    ref: SourceRef
     text: str
-    locator: _SourceLocator
+    locator: SourceLocator
     title: str
     score: float
     rank: int = Field(ge=1)
@@ -360,9 +365,6 @@ AuditEventInput = resolve_contract_symbol(
 )
 AuditEventView = resolve_contract_symbol("runtime", "AuditEventView", _AuditEventView)
 
-VersionRef = resolve_contract_symbol("knowledge", "VersionRef", _VersionRef)
-SourceRef = resolve_contract_symbol("knowledge", "SourceRef", _SourceRef)
-SourceLocator = resolve_contract_symbol("knowledge", "SourceLocator", _SourceLocator)
 HighlightRange = resolve_contract_symbol("knowledge", "HighlightRange", _HighlightRange)
 SourceExcerpt = resolve_contract_symbol("knowledge", "SourceExcerpt", _SourceExcerpt)
 AttemptRef = resolve_contract_symbol("knowledge", "AttemptRef", _AttemptRef)

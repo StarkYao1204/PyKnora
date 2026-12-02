@@ -1,1 +1,30 @@
+# 统一换行符：仓库内一律 LF，禁止各平台自动转换（保证跨平台 sha256 与 Ruff 检查一致）
 * text=auto eol=lf
+
+# 源码、配置与文档
+*.py text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.json text eol=lf
+*.jsonl text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.cfg text eol=lf
+*.ini text eol=lf
+*.txt text eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.sh text eol=lf
+
+# 测试夹具：字节级只读样本，sha256 清单依赖原始字节，禁止任何换行转换
+test-fixtures/** -text
+
+# 二进制样本
+*.png binary
+*.jpg binary
+*.pdf binary
+*.docx binary
+*.zip binary
+*.xlsx binary

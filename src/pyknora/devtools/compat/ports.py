@@ -110,7 +110,7 @@ class _ContentReader(Protocol):
     async def active_scope(
         self,
         scope: AuthorizedScope,
-        tx: Any = None,
+        tx: Any,
     ) -> ActiveScope: ...
 
     async def get_excerpt(
@@ -126,14 +126,14 @@ class _IndexWritePort(Protocol):
         self,
         attempt: AttemptRef,
         entries: Sequence[SearchEntry],
-        tx: Any = None,
+        tx: Any,
         migration_plan: EmbeddingMigrationPlan | None = None,
     ) -> int: ...
 
     async def delete_version(
         self,
         ref: VersionRef,
-        tx: Any = None,
+        tx: Any,
     ) -> int: ...
 
 

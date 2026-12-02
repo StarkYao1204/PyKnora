@@ -29,6 +29,7 @@
 | s06 取消与限额 | 1 秒停更、后台取消、终态、审计 | 待 qa + runtime |
 | s07 模型配置隔离 | 双租户三类探测、维度、凭据隔离 | 待 models 补齐 |
 | s08 迁移与评测门禁 | WeKnora 迁移、七项门槛 | 待 migration/evaluation |
+| `s09_authz_regression` | 越权回归专项 AUTH-01~12（授权判定 + 检索/引用 Fake 层） | **已落地**（11 passed, 1 skip；HTTP 层 M2、AUTH-12 M3） |
 
 ## 4. 运行
 

@@ -16,6 +16,7 @@ from pyknora.modules.retrieval.adapters.index_write import PostgresIndexWriter
 class IndexWriterTests(IsolatedAsyncioTestCase):
     def setUp(self):
         self.tx = object()
+        self.generation_id = uuid4()
         self.entry = SearchEntry(
             ref=SourceRef(
                 workspace_id=uuid4(),
@@ -45,7 +46,10 @@ class IndexWriterTests(IsolatedAsyncioTestCase):
     ):
         for _ in range(2):
             self.assertEqual(
-                await self.writer.upsert_pending(self.attempt, [self.entry], self.tx), 1
+                await self.writer.upsert_pending(
+                    self.attempt, self.generation_id, [self.entry], self.tx
+                ),
+                1,
             )
 
         self.assertEqual(self.assert_current_attempt.await_count, 2)
@@ -54,11 +58,14 @@ class IndexWriterTests(IsolatedAsyncioTestCase):
         calls = self.connection.execute.await_args_list
         sql, parameters = calls[0].args
         self.assertIn(
-            "ON CONFLICT (workspace_id, version_id, chunk_id, embedding_config_id)",
+            "ON CONFLICT (generation_id, version_id, chunk_id)",
             str(sql),
         )
         self.assertIn("to_tsvector", str(sql))
         self.assertIn("jsonb_to_record(batch.ref)", str(sql))
+        self.assertIn("generation.workspace_id = source.workspace_id", str(sql))
+        self.assertIn("generation.kb_id = source.kb_id", str(sql))
+        self.assertEqual(parameters["generation_id"], self.generation_id)
         self.assertEqual(parameters, calls[1].args[1])
         self.assertEqual(json.loads(parameters["entries"]), [self.entry.model_dump(mode="json")])
         self.connection.commit.assert_not_awaited()
@@ -66,8 +73,18 @@ class IndexWriterTests(IsolatedAsyncioTestCase):
     async def test_stale_attempt_stops_before_writing(self):
         self.assert_current_attempt.side_effect = ValueError("过期任务")
         with self.assertRaisesRegex(ValueError, "过期任务"):
-            await self.writer.upsert_pending(self.attempt, [self.entry], self.tx)
+            await self.writer.upsert_pending(
+                self.attempt, self.generation_id, [self.entry], self.tx
+            )
         self.connection.execute.assert_not_awaited()
+
+    async def test_rejects_a_batch_without_a_matching_writable_generation(self):
+        self.connection.execute.return_value.scalar_one.return_value = 0
+        with self.assertRaisesRegex(ValueError, "目标索引代次不可写"):
+            await self.writer.upsert_pending(
+                self.attempt, self.generation_id, [self.entry], self.tx
+            )
+        self.connection.commit.assert_not_awaited()
 
     async def test_rejects_cross_workspace_mixed_version_and_duplicate_chunks(self):
         batches = (
@@ -86,18 +103,22 @@ class IndexWriterTests(IsolatedAsyncioTestCase):
         )
         for batch in batches:
             with self.subTest(batch=batch), self.assertRaises(ValueError):
-                await self.writer.upsert_pending(self.attempt, batch, self.tx)
+                await self.writer.upsert_pending(self.attempt, self.generation_id, batch, self.tx)
         self.assert_current_attempt.assert_not_awaited()
         self.connection.execute.assert_not_awaited()
 
     async def test_delete_binds_full_version_identity(self):
         ref = VersionRef.model_validate(self.entry.ref.model_dump(exclude={"chunk_id"}))
-        result = await self.writer.delete_version(ref, self.tx)
+        result = await self.writer.delete_version(ref, self.tx, generation_id=self.generation_id)
         self.assertEqual(result, 1)
         sql, parameters = self.connection.execute.await_args.args
         fields = ("workspace_id", "kb_id", "document_id", "version_id")
-        self.assertEqual(parameters, {field: getattr(ref, field) for field in fields})
-        for field in fields:
+        self.assertEqual(
+            parameters,
+            {field: getattr(ref, field) for field in fields}
+            | {"generation_id": self.generation_id},
+        )
+        for field in (*fields, "generation_id"):
             self.assertIn(f"{field} = :{field}", str(sql))
         self.connection.commit.assert_not_awaited()
 

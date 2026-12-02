@@ -28,8 +28,10 @@ uv run pytest src/pyknora/modules/retrieval
 契约已补：`contracts/retrieval.py` 新增 ConfigFingerprint / GenerationRef /
 GenerationView / ValidationReport / MigrationLogEntry 与 GenerationPort
 （start_build / validate / activate / rollback）；IndexWritePort.upsert_pending
-增加 `generation_id` 参数（唯一键 generation_id + version_id + chunk_no）。
-现有 `adapters/index_write.py` 的 generation_id 适配在 M1 完成（契约先行）。
+增加 `generation_id` 参数。A 保证同一切片重试时 `chunk_id` 稳定，C 使用
+`(generation_id, version_id, chunk_id)` 去重。旧数据在初始化生效代次之前继续按原键保存和检索。
+由调用方在同一事务中使用 `repository.initialize_g1` 提交真实的配置指纹。初始化会把
+该库配置匹配的旧索引归入 G1。发现不匹配的 Embedding 配置时保持现状并返回错误。
 
 **回滚安全红线**：回滚后检索/引用仍受当前删除状态与权限矩阵约束，
 旧索引不得暴露已删除/已撤权内容（hybrid_search 过滤始终基于当前 ActiveScope）。
@@ -42,4 +44,4 @@ GenerationView / ValidationReport / MigrationLogEntry 与 GenerationPort
 | --- | --- | --- |
 | `index_generations` | id, kb_id, workspace_id, config_fingerprint(JSON), fingerprint_sha256, status(GenerationStatus), created_at, activated_at | 禁止覆盖在线代次；保留旧代次供回滚 |
 | `generation_migrations` | id, kb_id, from_generation_id, to_generation_id, from_fingerprint, to_fingerprint, started_at, finished_at, processed_documents, validation(JSON), operator_id, rollback_reason | 完整迁移日志 |
-| `search_entries`（扩展） | 现有列 + generation_id | 唯一键 (generation_id, document_version_id, chunk_no) |
+| `search_entries`（扩展） | 现有列 + generation_id | 唯一键 (generation_id, version_id, chunk_id) |

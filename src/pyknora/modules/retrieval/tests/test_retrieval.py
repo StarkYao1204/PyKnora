@@ -14,6 +14,7 @@ from pyknora.contracts.models import EmbeddingBatch
 from pyknora.contracts.retrieval import Evidence
 from pyknora.modules.retrieval.adapters.retrieval import PostgresRecall
 from pyknora.modules.retrieval.fusion import IndexHit, SourceKey
+from pyknora.modules.retrieval.models import IndexGeneration
 from pyknora.modules.retrieval.repository import scoped_entries
 from pyknora.modules.retrieval.service import Excerpt, RetrievalService
 
@@ -54,12 +55,13 @@ class ScopeSqlTests(TestCase):
         with create_engine("sqlite://").begin() as connection:
             connection.exec_driver_sql(
                 "CREATE TABLE search_entries (workspace_id, kb_id, document_id, "
-                "version_id, chunk_id, embedding_config_id, dimension, embedding, "
+                "version_id, chunk_id, generation_id, embedding_config_id, dimension, embedding, "
                 "keyword_terms)"
             )
             connection.exec_driver_sql(
                 "CREATE TABLE active_versions (workspace_id, kb_id, document_id, version_id)"
             )
+            IndexGeneration.__table__.create(connection)
             candidates = [
                 (SOURCE, CONFIG, 3),
                 (SECOND, CONFIG, 3),
@@ -72,9 +74,9 @@ class ScopeSqlTests(TestCase):
                 (SOURCE._replace(document_id=uid(99)), CONFIG, 3),
             ]
             connection.exec_driver_sql(
-                "INSERT INTO search_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO search_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
-                    (*[item.hex for item in source], cfg.hex, dim, "[]", "差旅")
+                    (*[item.hex for item in source], None, cfg.hex, dim, "[]", "差旅")
                     for source, cfg, dim in candidates
                 ],
             )
@@ -123,6 +125,7 @@ class RetrievalTests(IsolatedAsyncioTestCase):
         self.assertEqual(sql.count("search_entries.dimension ="), 2)
         self.assertEqual(sql.count("WHERE search_entries.workspace_id ="), 2)
         self.assertEqual(sql.count("EXISTS"), 2)
+        self.assertEqual(sql.count("IS NOT DISTINCT FROM"), 2)
         self.assertEqual(set(inputs), {"query_vector", "keyword_query"})
         self.assertEqual(inputs["keyword_query"], "差旅 住宿")
         self.assertEqual(set(inputs) - set(compiled.positiontup), set())

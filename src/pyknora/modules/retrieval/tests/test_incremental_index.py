@@ -12,6 +12,7 @@ from sqlalchemy import (
     MetaData,
     Table,
     Text,
+    UniqueConstraint,
     Uuid,
     bindparam,
     create_engine,
@@ -20,11 +21,13 @@ from sqlalchemy import (
 )
 from sqlalchemy.exc import IntegrityError
 
+from pyknora.contracts.enums import GenerationStatus
 from pyknora.contracts.knowledge import SourceLocator, SourceRef, VersionRef
 from pyknora.contracts.models import EmbeddingBatch
 from pyknora.contracts.retrieval import SearchEntry
 from pyknora.modules.retrieval.adapters.index_write import PostgresIndexWriter
 from pyknora.modules.retrieval.fusion import IndexHit, SourceKey
+from pyknora.modules.retrieval.models import IndexGeneration
 from pyknora.modules.retrieval.repository import scoped_entries
 from pyknora.modules.retrieval.service import Excerpt, RetrievalService
 
@@ -32,6 +35,7 @@ from pyknora.modules.retrieval.service import Excerpt, RetrievalService
 class IncrementalIndexTests(IsolatedAsyncioTestCase):
     def setUp(self):
         self.workspace_id, self.kb_id, self.config_id = (UUID(int=i) for i in (1, 2, 3))
+        self.g1, self.g2 = UUID(int=40), UUID(int=41)
         self.travel_v1 = SourceKey(
             self.workspace_id, self.kb_id, UUID(int=10), UUID(int=11), UUID(int=12)
         )
@@ -61,20 +65,15 @@ class IncrementalIndexTests(IsolatedAsyncioTestCase):
         self.entries = Table(
             "search_entries",
             metadata,
-            *(
-                Column(
-                    field,
-                    Uuid(),
-                    nullable=False,
-                    primary_key=field in {"workspace_id", "version_id", "chunk_id"},
-                )
-                for field in SourceKey._fields
-            ),
-            Column("embedding_config_id", Uuid(), primary_key=True),
+            Column("entry_id", Integer(), primary_key=True),
+            *(Column(field, Uuid(), nullable=False) for field in SourceKey._fields),
+            Column("generation_id", Uuid()),
+            Column("embedding_config_id", Uuid(), nullable=False),
             Column("dimension", Integer(), nullable=False),
             Column("embedding", Text(), nullable=False),
             Column("keyword_tokens", Text(), nullable=False),
             Column("keyword_terms", Text(), nullable=False),
+            UniqueConstraint("generation_id", "version_id", "chunk_id"),
         )
         self.documents = Table(
             "documents",
@@ -89,6 +88,24 @@ class IncrementalIndexTests(IsolatedAsyncioTestCase):
         self.addCleanup(engine.dispose)
         self.connection = self.enterContext(engine.begin())
         metadata.create_all(self.connection)
+        IndexGeneration.__table__.create(self.connection)
+        self.connection.execute(
+            IndexGeneration.__table__.insert(),
+            [
+                {
+                    "id": generation_id,
+                    "workspace_id": self.workspace_id,
+                    "kb_id": self.kb_id,
+                    "config_fingerprint": {"embedding_config_id": str(self.config_id)},
+                    "fingerprint_sha256": "a" * 64,
+                    "status": status,
+                }
+                for generation_id, status in (
+                    (self.g1, GenerationStatus.ACTIVE),
+                    (self.g2, GenerationStatus.BUILDING),
+                )
+            ],
+        )
         self.connection.execute(
             self.documents.insert(),
             [
@@ -104,7 +121,7 @@ class IncrementalIndexTests(IsolatedAsyncioTestCase):
         self.connection.execute(
             self.entries.insert(),
             [
-                self.index_row(self.search_entry(source))
+                self.index_row(self.search_entry(source), self.g1)
                 for source in (self.travel_v1, self.transport)
             ],
         )
@@ -127,10 +144,11 @@ class IncrementalIndexTests(IsolatedAsyncioTestCase):
         )
 
     @staticmethod
-    def index_row(entry: SearchEntry) -> dict:
+    def index_row(entry: SearchEntry, generation_id: UUID | None = None) -> dict:
         return {
             **entry.ref.model_dump(),
             **entry.model_dump(exclude={"ref", "embedding", "keyword_tokens"}),
+            "generation_id": generation_id,
             "embedding": json.dumps(entry.embedding),
             "keyword_tokens": json.dumps(entry.keyword_tokens, ensure_ascii=False),
             "keyword_terms": " ".join(entry.keyword_tokens),
@@ -140,7 +158,10 @@ class IncrementalIndexTests(IsolatedAsyncioTestCase):
         sql = str(statement)
         if "entries" in parameters:
             payloads = json.loads(parameters["entries"])
-            rows = [self.index_row(SearchEntry.model_validate(payload)) for payload in payloads]
+            rows = [
+                self.index_row(SearchEntry.model_validate(payload), parameters["generation_id"])
+                for payload in payloads
+            ]
             # 用 SQLite VALUES 代替 PostgreSQL 的 JSONB、vector 和全文转换，
             # 保留生产语句的冲突键及 DO UPDATE 部分。
             _, marker, conflict = sql.partition("ON CONFLICT")
@@ -232,7 +253,7 @@ class IncrementalIndexTests(IsolatedAsyncioTestCase):
 
         attempt = self.attempt(1)
         pending = self.search_entry(self.travel_v2)
-        self.assertEqual(await self.writer.upsert_pending(attempt, [pending], self.tx), 1)
+        self.assertEqual(await self.writer.upsert_pending(attempt, self.g1, [pending], self.tx), 1)
         self.check_attempt.assert_awaited_once_with(attempt, pending, self.tx)
         self.assertCountEqual(self.stored_sources(), expected_index)
         self.assertCountEqual(await self.visible_evidence(), v1_visible)
@@ -247,19 +268,37 @@ class IncrementalIndexTests(IsolatedAsyncioTestCase):
             self.search_entry(self.travel_v2_extra),
         ]
 
-        self.assertEqual(await self.writer.upsert_pending(self.attempt(1), pending, self.tx), 2)
+        self.assertEqual(
+            await self.writer.upsert_pending(self.attempt(1), self.g1, pending, self.tx), 2
+        )
         after_first_write = self.stored_sources()
         self.assertCountEqual(
             after_first_write,
             [self.travel_v1, self.travel_v2, self.travel_v2_extra, self.transport],
         )
 
-        self.assertEqual(await self.writer.upsert_pending(self.attempt(2), pending, self.tx), 2)
+        self.assertEqual(
+            await self.writer.upsert_pending(self.attempt(2), self.g1, pending, self.tx), 2
+        )
         self.assertCountEqual(self.stored_sources(), after_first_write)
         self.assertCountEqual(
             await self.visible_evidence(),
             [self.expected(self.travel_v1), self.expected(self.transport)],
         )
+
+    async def test_same_chunk_can_exist_in_two_generations_and_only_active_is_visible(self):
+        pending = self.search_entry(self.travel_v2)
+        attempt = self.attempt(1)
+        self.assertEqual(await self.writer.upsert_pending(attempt, self.g1, [pending], self.tx), 1)
+        self.assertEqual(await self.writer.upsert_pending(attempt, self.g2, [pending], self.tx), 1)
+        self.assertEqual(self.stored_sources().count(self.travel_v2), 2)
+        self.publish_v2()
+        self.assertIn(self.expected(self.travel_v2), await self.visible_evidence())
+
+        ref = VersionRef.model_validate(pending.ref.model_dump(exclude={"chunk_id"}))
+        self.assertEqual(await self.writer.delete_version(ref, self.tx, self.g1), 1)
+        self.assertEqual(self.stored_sources().count(self.travel_v2), 1)
+        self.assertNotIn(self.expected(self.travel_v2), await self.visible_evidence())
 
     async def test_cleaning_old_version_preserves_new_and_unrelated_entries(self):
         other_workspace_v1 = self.travel_v1._replace(workspace_id=UUID(int=4))
@@ -268,7 +307,7 @@ class IncrementalIndexTests(IsolatedAsyncioTestCase):
         )
         self.connection.execute(self.entries.insert(), [self.index_row(other_entry)])
         await self.writer.upsert_pending(
-            self.attempt(1), [self.search_entry(self.travel_v2)], self.tx
+            self.attempt(1), self.g1, [self.search_entry(self.travel_v2)], self.tx
         )
         self.publish_v2()
 
@@ -320,7 +359,7 @@ class IncrementalIndexTests(IsolatedAsyncioTestCase):
             self.assertRaisesRegex(IntegrityError, "simulated second chunk write failure"),
             self.connection.begin_nested(),
         ):
-            await self.writer.upsert_pending(attempt, pending, self.tx)
+            await self.writer.upsert_pending(attempt, self.g1, pending, self.tx)
             self.publish_v2()
 
         self.check_attempt.assert_awaited_once_with(attempt, pending[0], self.tx)

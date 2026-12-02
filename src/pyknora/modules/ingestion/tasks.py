@@ -5,9 +5,12 @@
   阶段上报通过本地 Protocol 注入（``JobControl``），实现由装配层/worker 提供。
 - 不改 ``contracts/``：``JobStatus`` / ``IngestStage`` / ``JobPayloadV1`` /
   ``AttemptRef`` 用真实契约类型，其余编排所需的端口在本文件内声明。
-- 版本判定（``VersionJudgePort``）与发布（``PublishPort``）留注入位但本期不调用：
-  ``JobPayloadV1`` 缺 ``document_name`` / ``content_sha256``，判定入参凑不齐；
-  发布顺序需与 B 对齐。见 README 的 M2 联调项。
+- 发布（``PublishPort``）已接通：索引写入成功后在同一事务里 ``activate_version``
+  切生效版本；不注入 publisher 时只上报 PUBLISH 阶段、跳过切换（供 Fake 装配用）。
+  切换失败与索引一并回滚，旧版本继续服务。
+- 版本判定（``VersionJudgePort``）仍留注入位不调用：``JobPayloadV1`` 缺
+  ``document_name`` / ``content_sha256``，去重判定入参凑不齐；它只是省掉重复文件
+  的优化，不挡主链。
 
 事务：本模块不 commit、不 rollback。``tx`` 由调用方传入并贯穿所有端口调用，
 任一步失败整体回滚，索引与状态都不留半成品。
@@ -23,7 +26,13 @@ from typing import Protocol
 from pyknora.contracts.enums import IngestStage, JobStatus, JobType, SourceType
 from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.ingestion import Chunker, ChunkPolicy, DocumentParser
-from pyknora.contracts.knowledge import AttemptRef, JobPayloadV1, VersionRef
+from pyknora.contracts.knowledge import (
+    AttemptRef,
+    JobPayloadV1,
+    PublishPort,
+    VersionJudgePort,
+    VersionRef,
+)
 from pyknora.contracts.models import ModelProviderPort
 from pyknora.contracts.retrieval import IndexWritePort
 
@@ -89,9 +98,10 @@ class TaskDeps:
     generation_resolver: GenerationResolver
     source_bytes: SourceBytes
     tokenize: Tokenizer
-    # 判定与发布本期留位、不调用；字段存在即表达依赖方向，M2 再接。
-    version_judge: object | None = None
-    publisher: object | None = None
+    # 版本判定仍留位不调用（JobPayloadV1 缺 document_name/content_sha256）；
+    # 发布已接通：注入 PublishPort 后，在索引写入成功、同一事务内切换生效版本。
+    version_judge: VersionJudgePort | None = None
+    publisher: PublishPort | None = None
 
 
 # ── 主流程 ──────────────────────────────────────────────────────────────
@@ -101,7 +111,7 @@ async def run_ingest_file(payload: JobPayloadV1, deps: TaskDeps, tx: object) -> 
     """执行一个 INGEST_FILE 任务尝试，返回状态结论；异常不外抛，统一转成 FAILED。
 
     状态机：QUEUED → RUNNING → SUCCEEDED / FAILED；领取失败 → CANCELLED（不发布）。
-    阶段：FETCH → PARSE → CHUNK → EMBED → INDEX → DONE。
+    阶段：FETCH → PARSE → CHUNK → EMBED → INDEX → PUBLISH → DONE。
     """
     if payload.job_type is not JobType.INGEST_FILE:
         return TaskOutcome(
@@ -153,6 +163,11 @@ async def run_ingest_file(payload: JobPayloadV1, deps: TaskDeps, tx: object) -> 
             deps.index_writer,
             tx,
         )
+
+        # 先写后发：索引写成功才切生效版本；切换失败由外层事务连带索引一起回滚。
+        await mark(IngestStage.PUBLISH)
+        if deps.publisher is not None:
+            await deps.publisher.activate_version(deps.ctx, ref, tx)
 
         await mark(IngestStage.DONE)
         await deps.job_control.finish(attempt, JobStatus.SUCCEEDED, None, tx)

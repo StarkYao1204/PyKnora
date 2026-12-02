@@ -1,7 +1,9 @@
-"""Worker 任务编排单测：领取/失效门禁/状态机/阶段上报，全部 Fake，不起数据库。"""
+"""Worker 任务编排单测：领取/失效门禁/状态机/阶段上报/发布，全部 Fake，不起数据库。"""
 
+from dataclasses import replace
 from uuid import uuid4
 
+from pyknora.contracts.common import Ack
 from pyknora.contracts.enums import ActorType, IngestStage, JobStatus, JobType
 from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.ingestion import ChunkPolicy
@@ -127,6 +129,7 @@ async def test_valid_attempt_runs_full_pipeline():
         IngestStage.CHUNK,
         IngestStage.EMBED,
         IngestStage.INDEX,
+        IngestStage.PUBLISH,
         IngestStage.DONE,
     )
     assert control.finished == [(JobStatus.SUCCEEDED, None)]
@@ -181,3 +184,49 @@ def test_worker_autodiscovers_ingest_task():
     handlers = collect_handlers()
     assert JobType.INGEST_FILE.value in handlers
     assert callable(handlers[JobType.INGEST_FILE.value])
+
+
+class RecordingPublisher:
+    """记录发布调用；验证它排在 INDEX 之后、DONE 之前。"""
+
+    def __init__(self) -> None:
+        self.refs: list[object] = []
+
+    async def activate_version(self, ctx, ref, tx):
+        self.refs.append(ref)
+        return Ack()
+
+
+class FailingPublisher:
+    async def activate_version(self, ctx, ref, tx):
+        raise RuntimeError("发布失败")
+
+
+async def test_publisher_is_called_after_index():
+    payload = _payload()
+    publisher = RecordingPublisher()
+    deps, control, writer = _deps(payload)
+    deps = replace(deps, publisher=publisher)
+
+    outcome = await run_ingest_file(payload, deps, object())
+
+    assert outcome.status is JobStatus.SUCCEEDED
+    assert IngestStage.PUBLISH in outcome.stages
+    assert outcome.stages.index(IngestStage.PUBLISH) < outcome.stages.index(IngestStage.DONE)
+    assert len(publisher.refs) == 1
+    assert publisher.refs[0].version_id == payload.version_id
+    assert len(writer.store.list_entries()) == outcome.written
+    assert control.finished == [(JobStatus.SUCCEEDED, None)]
+
+
+async def test_publish_failure_marks_failed():
+    """发布失败收敛成 FAILED；真实事务下索引会随之回滚（Fake 无事务，此处只验状态）。"""
+    payload = _payload()
+    deps, control, _ = _deps(payload)
+    deps = replace(deps, publisher=FailingPublisher())
+
+    outcome = await run_ingest_file(payload, deps, object())
+
+    assert outcome.status is JobStatus.FAILED
+    assert "发布失败" in (outcome.reason or "")
+    assert control.finished[0][0] is JobStatus.FAILED

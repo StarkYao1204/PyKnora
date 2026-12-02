@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from pyknora.contracts.enums import VersionStatus
 from pyknora.contracts.errors import DomainError
-from pyknora.modules.knowledge.models import Source
+from pyknora.modules.knowledge.models import Document, Source
 
 from .conftest import make_ctx
 
@@ -214,4 +214,70 @@ async def test_register_version_missing_document_404(doc_service) -> None:
             content_sha256=_HASH_A,
             status=VersionStatus.READY,
         )
+    assert exc.value.code == "NOT_FOUND"
+
+
+async def test_list_versions_returns_ordered(doc_service) -> None:
+    kb_id = uuid.uuid4()
+    ctx = make_ctx()
+    doc = await doc_service.create_document(ctx, kb_id=kb_id, title="报销制度", source_type="FILE")
+
+    await doc_service.register_version(
+        ctx,
+        document_id=doc.document_id,
+        version_no=1,
+        content_sha256=_HASH_A,
+        status=VersionStatus.READY,
+    )
+    await doc_service.register_version(
+        ctx,
+        document_id=doc.document_id,
+        version_no=2,
+        content_sha256="b" * 64,
+        status=VersionStatus.READY,
+    )
+
+    versions = await doc_service.list_versions(ctx, doc.document_id)
+    assert [v.version_no for v in versions] == [1, 2]
+
+
+async def test_list_versions_missing_document_404(doc_service) -> None:
+    ctx = make_ctx()
+    with pytest.raises(DomainError) as exc:
+        await doc_service.list_versions(ctx, uuid.uuid4())
+    assert exc.value.code == "NOT_FOUND"
+
+
+async def test_delete_document_soft_deletes(doc_service, session_factory) -> None:
+    kb_id = uuid.uuid4()
+    ctx = make_ctx()
+    doc = await doc_service.create_document(ctx, kb_id=kb_id, title="待删文档", source_type="FILE")
+
+    await doc_service.delete_document(ctx, doc.document_id)
+
+    # 软删除后普通查询应 404
+    with pytest.raises(DomainError) as exc:
+        await doc_service.get_document(ctx, doc.document_id)
+    assert exc.value.code == "NOT_FOUND"
+
+    # 列表不再包含已删文档
+    remaining = await doc_service.list_documents(ctx, kb_id)
+    assert remaining == []
+
+    # 但记录仍在（deleted_at 已标记，非物理删除）
+    async with session_factory() as db:
+        stored = await db.get(Document, doc.document_id)
+    assert stored is not None
+    assert stored.deleted_at is not None
+
+
+async def test_delete_document_cross_workspace_404(doc_service) -> None:
+    ws_id = uuid.uuid4()
+    kb_id = uuid.uuid4()
+    ctx = make_ctx(workspace_id=ws_id)
+    doc = await doc_service.create_document(ctx, kb_id=kb_id, title="私有文档", source_type="FILE")
+
+    outsider = make_ctx(workspace_id=uuid.uuid4())
+    with pytest.raises(DomainError) as exc:
+        await doc_service.delete_document(outsider, doc.document_id)
     assert exc.value.code == "NOT_FOUND"

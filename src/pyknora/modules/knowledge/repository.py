@@ -113,6 +113,17 @@ class VersionRepository:
         )
         return result.scalar_one_or_none()
 
+    async def list_by_document(
+        self, db: AsyncSession, document_id: uuid.UUID
+    ) -> list[DocumentVersion]:
+        """列出文档的所有版本，按版本号升序。"""
+        result = await db.execute(
+            select(DocumentVersion)
+            .where(DocumentVersion.document_id == document_id)
+            .order_by(DocumentVersion.version_no.asc())
+        )
+        return list(result.scalars().all())
+
     async def add(self, db: AsyncSession, version: DocumentVersion) -> DocumentVersion:
         """新增版本并 flush。"""
         db.add(version)

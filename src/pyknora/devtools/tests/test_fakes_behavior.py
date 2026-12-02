@@ -15,7 +15,6 @@ from pyknora.devtools.compat.dtos import (
     AuthPrincipal,
     EmbeddingMigrationPlan,
     ExecutionBudget,
-    ExecutionContext,
     ModelRuntime,
     RunOutcome,
     RunStartSpec,
@@ -181,7 +180,6 @@ async def test_index_write_embedding_retrieval_and_migration_isolation() -> None
         remaining_tokens=4000,
         remaining_calls=10,
     )
-    exec_ctx = ExecutionContext(auth=ctx, run_id=uuid4(), budget=budget)
 
     # Inject a fail-once rate limit fault to verify deterministic fault injection & retry.
     faults.add_rule(
@@ -195,13 +193,13 @@ async def test_index_write_embedding_retrieval_and_migration_isolation() -> None
         )
     )
     with pytest.raises(DomainError) as rl_err:
-        await provider.embed_texts(exec_ctx, ["住宿费上限 500 元"])
+        await provider.embed_texts(ctx, ["住宿费上限 500 元"])
     assert rl_err.value.code == "RATE_LIMITED"
     assert rl_err.value.retryable is True
 
     # Retry succeeds deterministically.
-    batch_1 = await provider.embed_texts(exec_ctx, ["住宿费上限 500 元", "餐补 100 元"])
-    batch_1_repeat = await provider.embed_texts(exec_ctx, ["住宿费上限 500 元", "餐补 100 元"])
+    batch_1 = await provider.embed_texts(ctx, ["住宿费上限 500 元", "餐补 100 元"])
+    batch_1_repeat = await provider.embed_texts(ctx, ["住宿费上限 500 元", "餐补 100 元"])
     assert batch_1.dimension == 8
     assert batch_1.vectors == batch_1_repeat.vectors
 
@@ -267,7 +265,7 @@ async def test_index_write_embedding_retrieval_and_migration_isolation() -> None
         created_at=clock.now(),
     )
     model_cfg.register_migration_plan(plan)
-    batch_2 = await provider.embed_texts(exec_ctx, ["住宿费上限 500 元"], migration_plan=plan)
+    batch_2 = await provider.embed_texts(ctx, ["住宿费上限 500 元"], migration_plan=plan)
     assert batch_2.dimension == 12
     assert batch_2.model_config_id == cfg_v2
     assert vector_sample_sha256([batch_1.vectors[0]]) != vector_sample_sha256(batch_2.vectors)
@@ -283,7 +281,7 @@ async def test_index_write_embedding_retrieval_and_migration_isolation() -> None
         )
     )
     with pytest.raises(DomainError) as dim_err:
-        await provider.embed_texts(exec_ctx, ["test"])
+        await provider.embed_texts(ctx, ["test"])
     assert dim_err.value.code == "UPSTREAM_BAD_RESPONSE"
 
     # Deleting version removes index entries.

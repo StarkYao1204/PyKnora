@@ -15,7 +15,7 @@ from pyknora.modules.models.providers.embeddings import EmbeddingProvider
 class EmbeddingTests(IsolatedAsyncioTestCase):
     def setUp(self):
         self.workspace_id = uuid4()
-        self.ctx = SimpleNamespace(auth=SimpleNamespace(workspace_id=self.workspace_id))
+        self.ctx = SimpleNamespace(workspace_id=self.workspace_id)
         self.runtime = SimpleNamespace(
             workspace_id=self.workspace_id,
             model_config_id=uuid4(),

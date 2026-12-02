@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from pyknora!")
+"""PyKnora P0 后端包。"""

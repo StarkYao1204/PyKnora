@@ -1,0 +1,12 @@
+# C 域单测 + 检索阈值样例
+# 状态：骨架占位，待实现。
+name: ci-rag
+
+on:
+  workflow_dispatch:
+
+jobs:
+  placeholder:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "TODO"

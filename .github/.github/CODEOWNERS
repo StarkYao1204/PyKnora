@@ -1,0 +1,51 @@
+# 目录级复核人（GitHub CODEOWNERS）
+# 账号为占位，接入团队后替换为真实 GitHub 账号/团队。
+# 规则：最后一个匹配生效。
+
+# 默认：全体复核
+*                                   @pyknora/a @pyknora/b @pyknora/c @pyknora/d
+
+# 契约冻结区：四人共同评审
+/src/pyknora/contracts/             @pyknora/a @pyknora/b @pyknora/c @pyknora/d
+/src/pyknora/contracts/ports.py     @pyknora/a @pyknora/b @pyknora/c @pyknora/d
+/src/pyknora/contracts/sse.py       @pyknora/a @pyknora/c
+
+# A 域
+/src/pyknora/platform/              @pyknora/a
+/src/pyknora/app/                   @pyknora/a
+/src/pyknora/settings.py            @pyknora/a
+/docker/                            @pyknora/a
+/scripts/                           @pyknora/a
+/migrations/                        @pyknora/a
+/pyproject.toml                     @pyknora/a
+/uv.lock                            @pyknora/a
+/.env.example                       @pyknora/a
+
+# B 域
+/src/pyknora/knowledge/             @pyknora/b
+/src/pyknora/worker/tasks.py        @pyknora/b
+
+# C 域
+/src/pyknora/rag/                   @pyknora/c
+
+# D 域
+/src/pyknora/quality/               @pyknora/d
+/src/pyknora/devtools/              @pyknora/d
+/test-fixtures/                     @pyknora/d
+/mocks/                             @pyknora/d
+/integration-tests/                 @pyknora/d
+/.github/                           @pyknora/d @pyknora/a
+
+# 共享基础设施：A + D 双复核
+/src/pyknora/shared/db/             @pyknora/a @pyknora/d
+/src/pyknora/shared/security/       @pyknora/a @pyknora/d
+/src/pyknora/shared/web/            @pyknora/a @pyknora/d
+/src/pyknora/shared/observability/  @pyknora/a @pyknora/d
+/src/pyknora/shared/storage/        @pyknora/a @pyknora/d
+/src/pyknora/shared/testing/        @pyknora/d @pyknora/a
+
+# 结构设计与变更记录
+/PROJECT_STRUCTURE.md               @pyknora/a @pyknora/b @pyknora/c @pyknora/d
+/CHANGELOG.md                       @pyknora/a @pyknora/b @pyknora/c @pyknora/d
+/docs/architecture/                 @pyknora/a @pyknora/c
+/docs/api/                          @pyknora/c @pyknora/a

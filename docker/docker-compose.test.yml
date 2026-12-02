@@ -1,3 +1,20 @@
-# 集成测试依赖：pgvector/nginx/mocks
-# 状态：骨架占位，待实现。
-services: {}
+# 集成测试依赖：pgvector / nginx / mocks（阶段 1 基线）
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: pyknora
+      POSTGRES_PASSWORD: pyknora
+      POSTGRES_DB: pyknora
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pyknora -d pyknora"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:

@@ -10,7 +10,7 @@ from uuid import UUID
 from pyknora.contracts.models import EmbeddingBatch, EmbeddingMigrationPlan
 
 if TYPE_CHECKING:
-    from pyknora.contracts.runtime import ExecutionContext
+    from pyknora.contracts.identity import AuthContext
 
 
 class EmbeddingRuntime(Protocol):
@@ -33,11 +33,11 @@ class EmbeddingProvider:
 
     async def embed_texts(
         self,
-        ctx: ExecutionContext,
+        ctx: AuthContext,
         texts: Sequence[str],
         migration_plan: EmbeddingMigrationPlan | None = None,
     ) -> EmbeddingBatch:
-        workspace_id = ctx.auth.workspace_id
+        workspace_id = ctx.workspace_id
         if migration_plan is not None and migration_plan.workspace_id != workspace_id:
             raise ValueError("迁移计划不属于当前工作区")
 

@@ -10,7 +10,6 @@ from pyknora.devtools.compat.dtos import (
     AuthContext,
     EmbeddingBatch,
     EmbeddingMigrationPlan,
-    ExecutionContext,
     ModelRuntime,
     ProbeResult,
 )
@@ -57,13 +56,13 @@ class FakeModelProviderPort:
 
     async def embed_texts(
         self,
-        ctx: ExecutionContext,
+        ctx: AuthContext,
         texts: Sequence[str],
         migration_plan: EmbeddingMigrationPlan | None = None,
     ) -> EmbeddingBatch:
         special_fault = self._faults.maybe_trigger("ModelProviderPort", "embed_texts")
         runtime = await self._model_config.get_runtime(
-            ctx.auth.workspace_id,
+            ctx.workspace_id,
             ModelType.EMBEDDING,
             migration_plan=migration_plan,
         )

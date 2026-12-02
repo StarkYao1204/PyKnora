@@ -158,3 +158,21 @@ class AuthzAdapter:
                 user_id=ctx.actor_id,
                 level=GrantLevel.MANAGE,
             )
+
+    async def require_can_create_knowledge_base(
+        self, ctx: AuthContext, tx: Transaction | None = None
+    ) -> None:
+        """建库权限校验：ADM 恒可；CON 须持 can_create_kb 标记；USE 不可。
+
+        以 DB 成员记录为准（零信任），不依赖 ctx.role 之外可被伪造的输入。
+        """
+        async with self._session(tx) as session:
+            member = await session.get(WorkspaceMember, (ctx.workspace_id, ctx.actor_id))
+            if member is None:
+                raise forbidden()
+            role = Role(member.role)
+            allowed = role == Role.WORKSPACE_ADMIN or (
+                role == Role.CONTRIBUTOR and member.can_create_kb
+            )
+            if not allowed:
+                raise forbidden()

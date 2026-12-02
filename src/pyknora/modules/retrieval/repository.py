@@ -8,6 +8,8 @@ from sqlalchemy import (
     Integer,
     Text,
     Uuid,
+    any_,
+    bindparam,
     column,
     exists,
     func,
@@ -17,10 +19,12 @@ from sqlalchemy import (
     union_all,
     update,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql import Select
 
 from pyknora.contracts.enums import GenerationStatus
+from pyknora.contracts.knowledge import SourceRef
 from pyknora.contracts.models import EmbeddingBatch
 from pyknora.contracts.retrieval import ConfigFingerprint, GenerationRef
 from pyknora.modules.retrieval.fusion import IndexHit, SourceKey
@@ -98,6 +102,8 @@ def scoped_entries(
     kb_ids: Sequence[UUID],
     active_versions: Select,
     batch: EmbeddingBatch,
+    *,
+    validation_generation_id: UUID | None = None,
 ) -> Select:
     """限制授权范围、当前文档版本、索引代次、配置与维度。"""
     active = active_versions.subquery("active_versions")
@@ -108,24 +114,28 @@ def scoped_entries(
         .correlate(_ENTRIES)
         .exists()
     )
-    active_generation = (
-        select(IndexGeneration.id)
-        .where(
-            IndexGeneration.workspace_id == _ENTRIES.c.workspace_id,
-            IndexGeneration.kb_id == _ENTRIES.c.kb_id,
-            IndexGeneration.status == GenerationStatus.ACTIVE,
+    if validation_generation_id is not None:
+        generation_filter = _ENTRIES.c.generation_id == validation_generation_id
+    else:
+        active_generation = (
+            select(IndexGeneration.id)
+            .where(
+                IndexGeneration.workspace_id == _ENTRIES.c.workspace_id,
+                IndexGeneration.kb_id == _ENTRIES.c.kb_id,
+                IndexGeneration.status == GenerationStatus.ACTIVE,
+            )
+            .correlate(_ENTRIES)
+            .scalar_subquery()
         )
-        .correlate(_ENTRIES)
-        .scalar_subquery()
-    )
+        # 没有生效代次的库仍可读迁移前的索引。G1 生效后，仅允许读取该代次。
+        generation_filter = _ENTRIES.c.generation_id.is_not_distinct_from(active_generation)
     return select(_ENTRIES).where(
         _ENTRIES.c.workspace_id == workspace_id,
         _ENTRIES.c.kb_id.in_(kb_ids),
         _ENTRIES.c.embedding_config_id == batch.model_config_id,
         _ENTRIES.c.dimension == batch.dimension,
         is_active,
-        # 没有生效代次的库仍可读迁移前的索引。G1 生效后，仅允许读取该代次。
-        _ENTRIES.c.generation_id.is_not_distinct_from(active_generation),
+        generation_filter,
     )
 
 
@@ -138,8 +148,15 @@ async def search_index(
     batch: EmbeddingBatch,
     keyword_tokens: Sequence[str],
     limit: int,
+    validation_generation_id: UUID | None = None,
 ) -> list[IndexHit]:
-    scoped = scoped_entries(workspace_id, kb_ids, active_versions, batch)
+    scoped = scoped_entries(
+        workspace_id,
+        kb_ids,
+        active_versions,
+        batch,
+        validation_generation_id=validation_generation_id,
+    )
     routes = []
     parameters = {}
     if any(batch.vectors[0]):
@@ -162,3 +179,29 @@ async def search_index(
         )
         for row in result.mappings()
     ]
+
+
+async def generation_sources(connection: AsyncConnection, generation_id: UUID) -> list[SourceRef]:
+    """用于校验时检查目标代次的所有引用，范围异常的行也会被计入。"""
+    result = await connection.execute(
+        select(*(_ENTRIES.c[field] for field in SourceKey._fields)).where(
+            _ENTRIES.c.generation_id == generation_id
+        )
+    )
+    return [SourceRef.model_validate(row) for row in result.mappings()]
+
+
+def candidate_versions(ref: GenerationRef, active_version_ids: frozenset[UUID]) -> Select:
+    """使用 B 提供的生效版本集合限定候选代次的检索。"""
+    entries = _ENTRIES.alias("candidate_entries")
+    versions = bindparam("candidate_version_ids", sorted(active_version_ids), type_=ARRAY(Uuid()))
+    return (
+        select(*(entries.c[field] for field in _VERSION_FIELDS))
+        .where(
+            entries.c.workspace_id == ref.workspace_id,
+            entries.c.kb_id == ref.kb_id,
+            entries.c.generation_id == ref.generation_id,
+            entries.c.version_id == any_(versions),
+        )
+        .distinct()
+    )

@@ -6,7 +6,21 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, Enum, Index, String, UniqueConstraint, Uuid, func, text
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    func,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from pyknora.contracts.enums import GenerationStatus
@@ -46,3 +60,47 @@ class IndexGeneration(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+GENERATION_VIEW_COLUMNS = (
+    IndexGeneration.id.label("generation_id"),
+    IndexGeneration.kb_id,
+    IndexGeneration.config_fingerprint,
+    IndexGeneration.status,
+    IndexGeneration.created_at,
+    IndexGeneration.activated_at,
+)
+
+
+class GenerationMigration(Base):
+    """已提交的上线与回滚记录，和代次切换同事务写入。"""
+
+    __tablename__ = "generation_migrations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["workspace_id", "kb_id", "from_generation_id"],
+            ["index_generations.workspace_id", "index_generations.kb_id", "index_generations.id"],
+            name="fk_generation_migrations_from_scope",
+        ),
+        ForeignKeyConstraint(
+            ["workspace_id", "kb_id", "to_generation_id"],
+            ["index_generations.workspace_id", "index_generations.kb_id", "index_generations.id"],
+            name="fk_generation_migrations_to_scope",
+        ),
+        CheckConstraint("processed_documents >= 0", name="nonnegative_documents"),
+        Index("ix_generation_migrations_scope_finished", "workspace_id", "kb_id", "finished_at"),
+    )
+
+    migration_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    kb_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    from_generation_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    to_generation_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    from_fingerprint: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    to_fingerprint: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    processed_documents: Mapped[int] = mapped_column(Integer, nullable=False)
+    validation: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    operator_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    rollback_reason: Mapped[str | None] = mapped_column(Text, nullable=True)

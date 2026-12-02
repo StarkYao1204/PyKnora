@@ -32,7 +32,7 @@ from sqlalchemy.orm import sessionmaker
 from pyknora.contracts.enums import VersionStatus
 from pyknora.contracts.identity import AuthContext, AuthzPort
 from pyknora.contracts.knowledge import DocumentView, KbView, VersionView
-from pyknora.modules.knowledge.models import Document, DocumentVersion, KnowledgeBase
+from pyknora.modules.knowledge.models import Document, DocumentVersion, KnowledgeBase, Source
 from pyknora.modules.knowledge.repository import (
     DocumentRepository,
     KnowledgeBaseRepository,
@@ -230,6 +230,20 @@ class DocumentService:
             await self._docs.add(db, doc)
         return _to_document_view(doc)
 
+    async def get_document(self, ctx: AuthContext, document_id: uuid.UUID) -> DocumentView:
+        """查询单个文档；跨工作区或不存在返回 404（不泄露存在性）。"""
+        async with self._tx() as db:
+            doc = await self._docs.get(db, document_id)
+            if doc is None or doc.deleted_at is not None or doc.workspace_id != ctx.workspace_id:
+                raise not_found("文档不存在。")
+        return _to_document_view(doc)
+
+    async def list_documents(self, ctx: AuthContext, kb_id: uuid.UUID) -> list[DocumentView]:
+        """列出知识库内的所有未删除文档（第一阶段全量返回）。"""
+        async with self._tx() as db:
+            rows = await self._docs.list_active(db, kb_id)
+        return [_to_document_view(doc) for doc in rows]
+
     async def register_version(
         self,
         ctx: AuthContext,
@@ -242,11 +256,17 @@ class DocumentService:
         """登记文档版本（哈希由调用方 / VersionJudgePort 计算后传入）。
 
         同文档同哈希唯一约束兜底；重复哈希抛 409，由上层映射为幂等跳过。
+        同步写入 sources 来源追溯记录（imported_by = ctx.actor_id），保证「版本 + 来源」
+        同事务落库。
         """
         async with self._tx() as db:
             existing = await self._versions.get_by_hash(db, document_id, content_sha256)
             if existing is not None:
                 raise conflict("VERSION_DUPLICATE", "该版本内容已存在（幂等跳过）。")
+            # 归属校验：文档须存在且属于当前工作区
+            doc = await self._docs.get(db, document_id)
+            if doc is None or doc.deleted_at is not None or doc.workspace_id != ctx.workspace_id:
+                raise not_found("文档不存在。")
             version = DocumentVersion(
                 version_id=uuid.uuid4(),
                 document_id=document_id,
@@ -255,4 +275,17 @@ class DocumentService:
                 status=status.value,
             )
             await self._versions.add(db, version)
+            # 来源追溯：随版本登记写入，锚点字段本阶段留空（依赖 A 的解析产物）
+            source = Source(
+                source_id=uuid.uuid4(),
+                workspace_id=doc.workspace_id,
+                kb_id=doc.kb_id,
+                document_id=doc.document_id,
+                version_id=version.version_id,
+                source_type=doc.source_type,
+                locator=None,
+                imported_by=ctx.actor_id,
+                content_sha256=content_sha256,
+            )
+            await self._sources.add(db, source)
         return _to_version_view(version)

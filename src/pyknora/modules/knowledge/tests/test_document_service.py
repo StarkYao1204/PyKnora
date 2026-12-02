@@ -12,14 +12,15 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from sqlalchemy import select
 
 from pyknora.contracts.enums import VersionStatus
 from pyknora.contracts.errors import DomainError
+from pyknora.modules.knowledge.models import Source
 
 from .conftest import make_ctx
 
 _HASH_A = "a" * 64
-_HASH_B = "b" * 64
 
 
 async def test_create_document_returns_view(doc_service) -> None:
@@ -124,3 +125,93 @@ async def test_register_version_same_hash_different_document_allowed(doc_service
         status=VersionStatus.READY,
     )
     assert view.document_id == doc_b.document_id
+
+
+async def test_get_document_returns_view(doc_service) -> None:
+    kb_id = uuid.uuid4()
+    ctx = make_ctx()
+    created = await doc_service.create_document(
+        ctx, kb_id=kb_id, title="报销制度", source_type="FILE"
+    )
+
+    got = await doc_service.get_document(ctx, created.document_id)
+    assert got.document_id == created.document_id
+    assert got.title == "报销制度"
+    assert got.kb_id == kb_id
+
+
+async def test_get_document_cross_workspace_returns_404(doc_service) -> None:
+    ws_id = uuid.uuid4()
+    kb_id = uuid.uuid4()
+    ctx = make_ctx(workspace_id=ws_id)
+    created = await doc_service.create_document(
+        ctx, kb_id=kb_id, title="私有文档", source_type="FILE"
+    )
+
+    outsider = make_ctx(workspace_id=uuid.uuid4())
+    with pytest.raises(DomainError) as exc:
+        await doc_service.get_document(outsider, created.document_id)
+    assert exc.value.code == "NOT_FOUND"
+
+
+async def test_get_document_missing_returns_404(doc_service) -> None:
+    ctx = make_ctx()
+    with pytest.raises(DomainError) as exc:
+        await doc_service.get_document(ctx, uuid.uuid4())
+    assert exc.value.code == "NOT_FOUND"
+
+
+async def test_list_documents_filters_by_kb(doc_service) -> None:
+    kb_a = uuid.uuid4()
+    kb_b = uuid.uuid4()
+    ctx = make_ctx()
+
+    await doc_service.create_document(ctx, kb_id=kb_a, title="文档A", source_type="FILE")
+    await doc_service.create_document(ctx, kb_id=kb_a, title="文档B", source_type="FILE")
+    await doc_service.create_document(ctx, kb_id=kb_b, title="他库文档", source_type="FILE")
+
+    items = await doc_service.list_documents(ctx, kb_a)
+    titles = {item.title for item in items}
+    assert titles == {"文档A", "文档B"}
+
+
+async def test_register_version_writes_source_record(doc_service) -> None:
+    """版本登记应同步写入 sources 来源追溯记录（imported_by = actor_id）。"""
+    ws_id = uuid.uuid4()
+    kb_id = uuid.uuid4()
+    ctx = make_ctx(workspace_id=ws_id)
+    doc = await doc_service.create_document(ctx, kb_id=kb_id, title="报销制度", source_type="FILE")
+
+    view = await doc_service.register_version(
+        ctx,
+        document_id=doc.document_id,
+        version_no=1,
+        content_sha256=_HASH_A,
+        status=VersionStatus.READY,
+    )
+
+    async with doc_service._session_factory() as db:
+        result = await db.execute(select(Source).where(Source.version_id == view.version_id))
+        source = result.scalar_one_or_none()
+
+    assert source is not None
+    assert source.document_id == doc.document_id
+    assert source.kb_id == kb_id
+    assert source.workspace_id == ws_id
+    assert source.imported_by == ctx.actor_id
+    assert source.content_sha256 == _HASH_A
+    assert source.source_type == "FILE"
+
+
+async def test_register_version_missing_document_404(doc_service) -> None:
+    """登记版本时文档不存在应 404（归属校验）。"""
+    ctx = make_ctx()
+    with pytest.raises(DomainError) as exc:
+        await doc_service.register_version(
+            ctx,
+            document_id=uuid.uuid4(),
+            version_no=1,
+            content_sha256=_HASH_A,
+            status=VersionStatus.READY,
+        )
+    assert exc.value.code == "NOT_FOUND"

@@ -19,7 +19,7 @@ from pydantic import (
     model_validator,
 )
 
-from pyknora.contracts.common import Ack
+from pyknora.contracts.common import Ack, Time
 from pyknora.contracts.enums import ActorType, JobType, VersionVerdict
 from pyknora.contracts.identity import AuthContext, AuthorizedScope
 
@@ -197,3 +197,15 @@ class VersionJudgePort(Protocol):
 @runtime_checkable
 class PublishPort(Protocol):
     def activate_version(self, ctx: AuthContext, ref: VersionRef, tx: object) -> Awaitable[Ack]: ...
+
+
+class KbView(BaseModel):
+    """知识库视图 DTO；service 层对外只返回此 DTO，绝不返回 ORM 实体。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kb_id: UUID
+    workspace_id: UUID
+    name: str
+    description: str | None = None
+    created_at: Time

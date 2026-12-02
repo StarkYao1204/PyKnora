@@ -1,0 +1,150 @@
+"""知识库业务层：FR-S1-01 的 CRUD 闭环。
+
+本阶段只做「创建 / 列表 / 查询 / 更新」；删除级联（阻断在途任务、登记清理）
+依赖 A/C 的端口，留待 M1 联调前接入。权限校验经 AuthzPort 完成，仓储层不校验。
+
+【分层约束（重要）】
+- 本层对外**禁止返回 ORM 实体**，一律转为契约 DTO（KbView）输出；
+  ORM 实体只在本层/仓储层内部流转，不得越过 service 边界泄露给 api 层或调用方。
+- 状态类字段在业务层使用契约枚举（VersionStatus 等），落库前转 .value 字符串。
+
+【事务边界（重要）】
+- grant_creator 的职责是【写入 KbAccess 库归属授权（MANAGE 级）】，不是 can_create_kb
+  校验接口；AuthzPort 契约当前并无 require_can_create_knowledge_base() 方法。
+- 创建路径把 grant_creator 移入 _tx() 事务内、经 transaction_from(db) 复用同一连接，
+  使「登记库归属授权」与「落知识库」同事务提交/回滚，保证原子性。
+- 原子性成立的前提是 D 侧 AuthzAdapter._session(tx) 支持复用外层事务；已核实其 tx
+  参数为 Transaction（shared/db/transaction.py），_session 内 yield tx.session 复用连接，
+  故传 transaction_from(db) 成立。
+- 【遗留】can_create_kb 越权校验（无建库权限的 CON、USE 角色）目前未接入，需 D 侧
+  补充端口后再接；本阶段测试仅覆盖 grant_creator 已实现的授权登记行为。
+"""
+
+from __future__ import annotations
+
+import uuid
+from contextlib import asynccontextmanager
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import sessionmaker
+
+from pyknora.contracts.identity import AuthContext, AuthzPort
+from pyknora.contracts.knowledge import KbView
+from pyknora.modules.knowledge.models import KnowledgeBase
+from pyknora.modules.knowledge.repository import KnowledgeBaseRepository
+from pyknora.shared.db.transaction import transaction_from
+from pyknora.shared.web.errors import conflict, not_found
+
+
+def _to_view(kb: KnowledgeBase) -> KbView:
+    """ORM 实体 → DTO 的纯转换函数（无副作用，便于测试）。"""
+    return KbView(
+        kb_id=kb.kb_id,
+        workspace_id=kb.workspace_id,
+        name=kb.name,
+        description=kb.description,
+        created_at=kb.created_at,
+    )
+
+
+class KnowledgeService:
+    """知识库 CRUD 服务；注入 AuthzPort 做权限，注入 sessionmaker 控制事务。
+
+    与 TenancyService 完全一致：session_factory 用 sqlalchemy.orm.sessionmaker[AsyncSession]。
+    """
+
+    def __init__(
+        self,
+        session_factory: sessionmaker[AsyncSession],
+        authz: AuthzPort,
+    ) -> None:
+        self._session_factory = session_factory
+        self._authz = authz
+        self._kb = KnowledgeBaseRepository()
+
+    @asynccontextmanager
+    async def _tx(self):
+        """事务上下文：成功提交、异常回滚、最终关闭会话（同 TenancyService._tx）。"""
+        session = self._session_factory()
+        try:
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
+        finally:
+            await session.close()
+
+    async def create_knowledge_base(
+        self,
+        ctx: AuthContext,
+        *,
+        name: str,
+        description: str | None = None,
+    ) -> KbView:
+        """创建知识库；经 grant_creator 登记库归属授权（MANAGE 级）。
+
+        grant_creator 只写入 KbAccess 授权（不校验 can_create_kb）；移入事务内并传
+        transaction_from(db) 复用连接，与建库同事务原子提交。can_create_kb 越权校验
+        待 D 侧补充端口后接入（见模块 docstring【遗留】）。
+        """
+        kb_id = uuid.uuid4()  # 先定主键，供 grant_creator 登记库归属
+        async with self._tx() as db:
+            # 1. 登记授权：grant_creator 写入 KbAccess（MANAGE 级），
+            #    经 transaction_from(db) 复用本事务连接，与下方落库同提交/回滚。
+            await self._authz.grant_creator(ctx, kb_id, tx=transaction_from(db))
+            # 2. 同名冲突校验
+            existing = await self._kb.get_active_by_name(db, ctx.workspace_id, name)
+            if existing is not None:
+                raise conflict("KB_NAME_CONFLICT", "该工作区已存在同名知识库。")
+            # 3. 落库
+            kb = KnowledgeBase(
+                kb_id=kb_id,
+                workspace_id=ctx.workspace_id,
+                name=name,
+                description=description,
+            )
+            try:
+                await self._kb.add(db, kb)
+            except IntegrityError:
+                # 并发兜底：唯一约束被抢占时同样映射为 409
+                raise conflict("KB_NAME_CONFLICT", "该工作区已存在同名知识库。")
+        return _to_view(kb)
+
+    async def list_knowledge_bases(self, ctx: AuthContext) -> list[KbView]:
+        """列出当前工作区下的知识库（第一阶段全量返回）。"""
+        async with self._tx() as db:
+            rows = await self._kb.list_active(db, ctx.workspace_id)
+        return [_to_view(kb) for kb in rows]
+
+    async def get_knowledge_base(self, ctx: AuthContext, kb_id: uuid.UUID) -> KbView:
+        """查询单个知识库；跨工作区或不存在返回 404（不泄露存在性）。"""
+        async with self._tx() as db:
+            kb = await self._kb.get(db, kb_id)
+            if kb is None or kb.deleted_at is not None or kb.workspace_id != ctx.workspace_id:
+                raise not_found("知识库不存在。")
+        return _to_view(kb)
+
+    async def update_knowledge_base(
+        self,
+        ctx: AuthContext,
+        kb_id: uuid.UUID,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> KbView:
+        """更新名称/描述；改名同样受同工作区名称唯一约束。"""
+        async with self._tx() as db:
+            kb = await self._kb.get(db, kb_id)
+            if kb is None or kb.deleted_at is not None or kb.workspace_id != ctx.workspace_id:
+                raise not_found("知识库不存在。")
+            if name is not None and name != kb.name:
+                existing = await self._kb.get_active_by_name(db, ctx.workspace_id, name)
+                if existing is not None and existing.kb_id != kb_id:
+                    raise conflict("KB_NAME_CONFLICT", "该工作区已存在同名知识库。")
+                kb.name = name
+            if description is not None:
+                kb.description = description
+            await db.flush()
+        return _to_view(kb)

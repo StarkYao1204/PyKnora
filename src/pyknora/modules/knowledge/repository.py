@@ -12,7 +12,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pyknora.modules.knowledge.models import KnowledgeBase
+from pyknora.modules.knowledge.models import Document, DocumentVersion, KnowledgeBase, Source
 
 
 class KnowledgeBaseRepository:
@@ -56,3 +56,75 @@ class KnowledgeBaseRepository:
             .order_by(KnowledgeBase.created_at.desc())
         )
         return list(result.scalars().all())
+
+
+class DocumentRepository:
+    """documents 表读写；session 由调用方注入，不校验权限、不控制事务。"""
+
+    async def get(self, db: AsyncSession, document_id: uuid.UUID) -> Document | None:
+        """按主键取逻辑文档；不存在返回 None。"""
+        return await db.get(Document, document_id)
+
+    async def get_active_by_title(
+        self, db: AsyncSession, kb_id: uuid.UUID, title: str
+    ) -> Document | None:
+        """同库同标题未删除文档，用于文档级同名去重/定位。"""
+        result = await db.execute(
+            select(Document).where(
+                Document.kb_id == kb_id,
+                Document.title == title,
+                Document.deleted_at.is_(None),
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def add(self, db: AsyncSession, doc: Document) -> Document:
+        """新增逻辑文档并 flush。"""
+        db.add(doc)
+        await db.flush()
+        return doc
+
+    async def list_active(self, db: AsyncSession, kb_id: uuid.UUID) -> list[Document]:
+        """列出知识库内所有未删除文档（第一阶段全量返回）。"""
+        result = await db.execute(
+            select(Document)
+            .where(Document.kb_id == kb_id, Document.deleted_at.is_(None))
+            .order_by(Document.created_at.desc())
+        )
+        return list(result.scalars().all())
+
+
+class VersionRepository:
+    """document_versions 表读写。"""
+
+    async def get(self, db: AsyncSession, version_id: uuid.UUID) -> DocumentVersion | None:
+        """按主键取版本；不存在返回 None。"""
+        return await db.get(DocumentVersion, version_id)
+
+    async def get_by_hash(
+        self, db: AsyncSession, document_id: uuid.UUID, content_sha256: str
+    ) -> DocumentVersion | None:
+        """同文档同哈希版本，用于幂等去重（VersionJudgePort 判定 UNCHANGED 的落库依据）。"""
+        result = await db.execute(
+            select(DocumentVersion).where(
+                DocumentVersion.document_id == document_id,
+                DocumentVersion.content_sha256 == content_sha256,
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def add(self, db: AsyncSession, version: DocumentVersion) -> DocumentVersion:
+        """新增版本并 flush。"""
+        db.add(version)
+        await db.flush()
+        return version
+
+
+class SourceRepository:
+    """sources 表读写；第一阶段只做写入（来源记录随版本登记），查询留待检索/引用阶段。"""
+
+    async def add(self, db: AsyncSession, source: Source) -> Source:
+        """新增来源追溯记录并 flush。"""
+        db.add(source)
+        await db.flush()
+        return source

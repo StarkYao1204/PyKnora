@@ -56,11 +56,12 @@ class FakeIndexWritePort:
     async def upsert_pending(
         self,
         attempt: AttemptRef,
+        generation_id: UUID,
         entries: Sequence[SearchEntry],
         tx: Any,
         migration_plan: EmbeddingMigrationPlan | None = None,
     ) -> int:
-        del tx
+        del tx, generation_id
         self._faults.maybe_trigger("IndexWritePort", "upsert_pending")
         if (attempt.workspace_id, attempt.job_id, attempt.attempt_no) not in (
             self._store.valid_attempts
@@ -85,7 +86,8 @@ class FakeIndexWritePort:
         self,
         ref: VersionRef,
         tx: Any,
+        generation_id: UUID | None = None,
     ) -> int:
-        del tx
+        del tx, generation_id
         self._faults.maybe_trigger("IndexWritePort", "delete_version")
         return self._store.delete_version_entries(ref.workspace_id, ref.version_id)

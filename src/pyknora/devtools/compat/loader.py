@@ -20,8 +20,10 @@ from typing import Literal
 
 ContractSource = Literal["REAL", "FALLBACK"]
 
-ADOPTED_REAL_MODULES: frozenset[str] = frozenset()
-"""已统一并采纳 ``pyknora.contracts.<模块>`` 的模块名。"""
+ADOPTED_REAL_MODULES: frozenset[str] = frozenset(
+    {"identity", "models", "runtime", "knowledge", "ingestion", "retrieval"}
+)
+"""已统一并采纳 ``pyknora.contracts.<模块>`` 的模块名（M0 全量采纳）。"""
 
 
 @dataclass(frozen=True, slots=True)

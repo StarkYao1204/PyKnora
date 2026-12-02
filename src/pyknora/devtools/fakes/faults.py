@@ -62,7 +62,7 @@ class FaultInjector:
             raise DomainError(
                 rule.error_code,
                 rule.message,
-                http_status=rule.http_status,
+                status=rule.http_status,
                 retryable=rule.retryable,
             )
         return None

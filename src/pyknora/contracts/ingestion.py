@@ -1,14 +1,76 @@
-"""M4 合规采集与解析入库的契约：页面质量复核与多模态识别的端口。
+"""M4 合规采集与解析入库的契约：解析/切片端口与本地 DTO，以及遗留识别质量端口。
 
-只放端口签名，不放实现。本模块尚未开工，字段类型待小组统一契约时补充。
+只放数据形状和端口签名，不放实现。本模块契约仅依赖 identity 与 enums；
+跨模块的类型化调用（版本判定/索引写入/发布/嵌入）在模块层组装，不在此 import。
 """
 
 from __future__ import annotations
 
 from collections.abc import Awaitable
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, Self, runtime_checkable
 
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+
+from pyknora.contracts.enums import SourceType
 from pyknora.contracts.identity import AuthContext
+
+
+class ParsedContent(BaseModel):
+    """解析出的全文与来源类型（TXT/MD 主测链路）。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    text: str
+    source_type: SourceType
+    line_count: StrictInt = Field(ge=0)
+
+
+class TextChunk(BaseModel):
+    """切片正文与原始锚点；模块层再映射为 SourceLocator/SearchEntry。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    chunk_no: StrictInt = Field(ge=0)
+    text: str
+    line_start: StrictInt | None = Field(default=None, ge=1)
+    line_end: StrictInt | None = Field(default=None, ge=1)
+    section_path: list[str] | None = None
+    anchor: str | None = None
+
+    @model_validator(mode="after")
+    def check_line_bounds(self) -> Self:
+        if self.line_start is not None and self.line_end is not None:
+            if self.line_end < self.line_start:
+                raise ValueError("line_end must be at or after line_start")
+        return self
+
+
+class ChunkPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    chunk_size: StrictInt = Field(ge=1)
+    chunk_overlap: StrictInt = Field(ge=0)
+    strategy: Literal["LINES", "SECTION"]
+
+    @model_validator(mode="after")
+    def check_overlap(self) -> Self:
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("chunk_overlap must be smaller than chunk_size")
+        return self
+
+
+@runtime_checkable
+class DocumentParser(Protocol):
+    def parse(
+        self, ctx: AuthContext, raw: bytes, source_type: SourceType
+    ) -> Awaitable[ParsedContent]: ...
+
+
+@runtime_checkable
+class Chunker(Protocol):
+    def chunk(
+        self, ctx: AuthContext, parsed: ParsedContent, policy: ChunkPolicy
+    ) -> Awaitable[list[TextChunk]]: ...
 
 
 @runtime_checkable

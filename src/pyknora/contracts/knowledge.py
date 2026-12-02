@@ -19,6 +19,8 @@ from pydantic import (
     model_validator,
 )
 
+from pyknora.contracts.common import Ack
+from pyknora.contracts.enums import ActorType, JobType, VersionVerdict
 from pyknora.contracts.identity import AuthContext, AuthorizedScope
 
 
@@ -69,17 +71,129 @@ class SourceLocator(BaseModel):
         return self
 
 
+class AttemptRef(BaseModel):
+    """一次入库任务尝试的归属与序号，供条件更新防过期发布。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    workspace_id: UUID
+    job_id: UUID
+    attempt_id: UUID
+    attempt_no: StrictInt = Field(ge=1)
+    target_id: UUID
+
+
+class JobPayloadV1(BaseModel):
+    """入库/清理任务载荷；幂等键由 job_id + expected_attempt_no 等组成，不内嵌正文。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal[1] = 1
+    job_type: JobType
+    workspace_id: UUID
+    job_id: UUID
+    request_id: UUID
+    actor_id: UUID
+    actor_type: ActorType
+    expected_attempt_no: StrictInt = Field(ge=1)
+    target_id: UUID
+    kb_id: UUID | None = None
+    document_id: UUID | None = None
+    version_id: UUID | None = None
+    url_import_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def check_job_type_fields(self) -> Self:
+        if self.job_type == JobType.INGEST_FILE:
+            if not (self.kb_id and self.document_id and self.version_id):
+                raise ValueError("INGEST_FILE requires kb_id, document_id, and version_id")
+        elif self.job_type == JobType.FETCH_URL:
+            if not (self.kb_id and self.url_import_id):
+                raise ValueError("FETCH_URL requires kb_id and url_import_id")
+        elif self.job_type == JobType.CLEANUP_VERSION:
+            if not (self.kb_id and self.document_id and self.version_id):
+                raise ValueError("CLEANUP_VERSION requires kb_id, document_id, and version_id")
+        elif self.job_type == JobType.CLEANUP_DOCUMENT:
+            if not (self.kb_id and self.document_id):
+                raise ValueError("CLEANUP_DOCUMENT requires kb_id and document_id")
+        elif self.job_type == JobType.CLEANUP_KB and not self.kb_id:
+            raise ValueError("CLEANUP_KB requires kb_id")
+        return self
+
+
+class HighlightRange(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    start: StrictInt = Field(ge=0)
+    end: StrictInt = Field(ge=0)
+
+    @model_validator(mode="after")
+    def check_bounds(self) -> Self:
+        if self.end < self.start:
+            raise ValueError("end must be >= start")
+        return self
+
+
+class SourceExcerpt(BaseModel):
+    """引用原文片段（二次鉴权通过后返回）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ref: SourceRef
+    title: str
+    locator: SourceLocator
+    text: str
+    highlight_ranges: list[HighlightRange] = Field(default_factory=list)
+
+
+class ActiveScope(BaseModel):
+    """授权范围 + 当前生效版本集合，检索与引用过滤的依据。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    scope: AuthorizedScope
+    active_version_ids: frozenset[UUID] = Field(default_factory=frozenset)
+
+
+class VersionDecision(BaseModel):
+    """版本判定结论（FR-S1-02）：同哈希 UNCHANGED，异哈希 CHANGED，无命中 NEW。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    verdict: VersionVerdict
+    document_id: UUID | None = None
+    version_id: UUID | None = None
+    content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 @runtime_checkable
 class ContentReader(Protocol):
     def active_scope(
         self, scope: AuthorizedScope, tx: object | None = None
-    ) -> Awaitable[object]: ...
+    ) -> Awaitable[ActiveScope]: ...
 
-    def get_excerpt(self, ctx: AuthContext, source_ref: object) -> Awaitable[object]: ...
+    def get_excerpt(self, ctx: AuthContext, source_ref: SourceRef) -> Awaitable[SourceExcerpt]: ...
 
 
 @runtime_checkable
 class ContentMaintenance(Protocol):
     def schedule_workspace_cleanup(
         self, ctx: AuthContext, workspace_id: uuid.UUID, tx: object | None = None
-    ) -> Awaitable[object]: ...
+    ) -> Awaitable[Ack]: ...
+
+
+@runtime_checkable
+class VersionJudgePort(Protocol):
+    def judge_version(
+        self,
+        ctx: AuthContext,
+        kb_id: uuid.UUID,
+        document_name: str,
+        content_sha256: str,
+        tx: object,
+    ) -> Awaitable[VersionDecision]: ...
+
+
+@runtime_checkable
+class PublishPort(Protocol):
+    def activate_version(self, ctx: AuthContext, ref: VersionRef, tx: object) -> Awaitable[Ack]: ...

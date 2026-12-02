@@ -150,7 +150,7 @@ class ModelProviderPort(Protocol):
         ctx: AuthContext,
         texts: Sequence[str],
         migration_plan: EmbeddingMigrationPlan | None = None,
-    ) -> Awaitable[object]: ...
+    ) -> Awaitable[EmbeddingBatch]: ...
 
     def rerank(
         self, ctx: AuthContext, query: str, candidates: Sequence[object]

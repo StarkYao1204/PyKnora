@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 
-from pyknora.devtools.compat.loader import get_resolution_report
 from pyknora.devtools.compat.ports import (
     AuthzPort,
     ContentReader,
@@ -46,6 +45,19 @@ def _protocol_methods(port_cls: type[Any]) -> dict[str, Any]:
     return methods
 
 
+def _declares_async(fn: Any) -> bool:
+    """真实端口以 ``def -> Awaitable[T]`` 声明异步，与 Fake 的 ``async def`` 等价。"""
+    if inspect.iscoroutinefunction(fn):
+        return True
+    annotation = inspect.signature(fn).return_annotation
+    return isinstance(annotation, str) and annotation.split("[")[0].strip() in {
+        "Awaitable",
+        "AsyncIterator",
+        "AsyncIterable",
+        "Coroutine",
+    }
+
+
 def compare_port_and_fake(port_cls: type[Any], fake_cls: type[Any]) -> list[PortSignatureDiff]:
     """Compare Protocol methods, coroutine status, parameter names, and defaults against Fake."""
     diffs: list[PortSignatureDiff] = []
@@ -56,7 +68,7 @@ def compare_port_and_fake(port_cls: type[Any], fake_cls: type[Any]) -> list[Port
             diffs.append(PortSignatureDiff(port_name, method_name, "missing method on fake class"))
             continue
 
-        if inspect.iscoroutinefunction(port_fn) != inspect.iscoroutinefunction(fake_fn):
+        if _declares_async(port_fn) != _declares_async(fake_fn):
             diffs.append(
                 PortSignatureDiff(
                     port_name,
@@ -121,7 +133,13 @@ def test_compare_port_and_fake_catches_tampered_signature() -> None:
     assert any(d.method_name == "require_kbs" for d in diffs)
 
 
-def test_contract_resolution_report_tracks_sources() -> None:
-    report = get_resolution_report()
-    assert "identity.AuthzPort" in report
-    assert report["identity.AuthzPort"].source in {"REAL", "FALLBACK"}
+def test_compat_facade_reexports_real_contracts() -> None:
+    import pyknora.contracts.identity as real_identity
+    import pyknora.contracts.knowledge as real_knowledge
+    import pyknora.contracts.retrieval as real_retrieval
+    from pyknora.devtools.compat import ports as compat_ports
+
+    assert compat_ports.AuthzPort is real_identity.AuthzPort
+    assert compat_ports.ContentReader is real_knowledge.ContentReader
+    assert compat_ports.IndexWritePort is real_retrieval.IndexWritePort
+    assert compat_ports.RetrievalPort is real_retrieval.RetrievalPort

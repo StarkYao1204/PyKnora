@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 
+from pyknora.contracts.runtime import CancelSignal
 from pyknora.devtools.compat.clock import FakeClock
 from pyknora.devtools.compat.dtos import (
+    AuthContext,
     EmbeddingBatch,
     EmbeddingMigrationPlan,
     ExecutionContext,
@@ -92,3 +94,24 @@ class FakeModelProviderPort:
             dimension=expected_dim,
             vectors=vectors,
         )
+
+    async def stream_chat(
+        self,
+        ctx: AuthContext,
+        input: object,
+        cancel: CancelSignal,
+    ) -> AsyncIterator[object]:
+        """精简桩：问答流式行为属 M6（C 的 M1），此处仅满足端口签名，不产出增量。"""
+        del ctx, input, cancel
+        for item in ():
+            yield item
+
+    async def rerank(
+        self,
+        ctx: AuthContext,
+        query: str,
+        candidates: Sequence[object],
+    ) -> list[object]:
+        """精简桩：重排行为属 M5/M6（C 的 M1），此处确定性透传候选以满足签名。"""
+        del ctx, query
+        return list(candidates)

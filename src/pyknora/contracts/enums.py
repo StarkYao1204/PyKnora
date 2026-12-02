@@ -157,3 +157,18 @@ class ReviewVerdict(str, Enum):
     FALLBACK = "FALLBACK"
     SKIP_BLANK = "SKIP_BLANK"
     REJECT = "REJECT"
+
+
+# ── knowledge 模块（版本判定）──
+class VersionVerdict(str, Enum):
+    NEW = "NEW"
+    UNCHANGED = "UNCHANGED"
+    CHANGED = "CHANGED"
+
+
+# ── retrieval 模块（索引代次）──
+class GenerationStatus(str, Enum):
+    BUILDING = "BUILDING"
+    ACTIVE = "ACTIVE"
+    FAILED = "FAILED"
+    RETIRED = "RETIRED"

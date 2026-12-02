@@ -74,11 +74,11 @@ async def test_authz_cross_tenant_roles_and_immediate_revocation() -> None:
     with pytest.raises(DomainError) as exc_info:
         await authz.require_kbs(ctx_a, [kb_a, kb_b], GrantLevel.READ)
     assert exc_info.value.code == "FORBIDDEN"
-    assert exc_info.value.http_status == 403
+    assert exc_info.value.status == 403
 
     # Revoking Carol's grant takes effect immediately on recheck_actor.
     scope = await authz.recheck_actor(ws_a, carol, [kb_a], GrantLevel.READ)
-    assert scope.kb_ids == (kb_a,)
+    assert scope.kb_ids == [kb_a]
     authz.revoke_grant(ws_a, kb_a, carol)
     with pytest.raises(DomainError) as revoked_err:
         await authz.recheck_actor(ws_a, carol, [kb_a], GrantLevel.READ)
@@ -224,6 +224,7 @@ async def test_index_write_embedding_retrieval_and_migration_isolation() -> None
         chunk_id=chunk_id,
     )
     tx = object()
+    generation_id = uuid4()
     entry = SearchEntry(
         ref=ref,
         embedding_config_id=cfg_v1,
@@ -234,12 +235,12 @@ async def test_index_write_embedding_retrieval_and_migration_isolation() -> None
 
     # Stale/unregistered attempt is rejected.
     with pytest.raises(DomainError) as stale_err:
-        await index_writer.upsert_pending(attempt, [entry], tx)
+        await index_writer.upsert_pending(attempt, generation_id, [entry], tx)
     assert stale_err.value.code == "INVALID_STATE"
 
     index_writer.set_valid_attempt(attempt)
-    assert await index_writer.upsert_pending(attempt, [entry], tx) == 1
-    assert await index_writer.upsert_pending(attempt, [entry], tx) == 1
+    assert await index_writer.upsert_pending(attempt, generation_id, [entry], tx) == 1
+    assert await index_writer.upsert_pending(attempt, generation_id, [entry], tx) == 1
     assert len(index_writer.query_entries(workspace_id=ws_a, version_id=ver_id)) == 1
 
     reader.register_chunk(

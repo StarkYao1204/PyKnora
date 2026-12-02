@@ -60,7 +60,7 @@ class FakeContentReader:
     async def active_scope(
         self,
         scope: AuthorizedScope,
-        tx: Any,
+        tx: Any = None,
     ) -> ActiveScope:
         del tx
         self._faults.maybe_trigger("ContentReader", "active_scope")

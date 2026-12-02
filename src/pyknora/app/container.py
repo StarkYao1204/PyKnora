@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import sessionmaker
 
+from pyknora.app.ingest_runtime import IngestionRuntime
 from pyknora.contracts.identity import AuthzPort
 from pyknora.contracts.models import ModelConfigPort
 from pyknora.contracts.runtime import RunPort
@@ -41,6 +42,7 @@ class Container:
     tenancy: TenancyService
     model_config_service: ModelConfigService
     runtime_control: RuntimeControlService
+    ingestion: IngestionRuntime
 
 
 def _verify_production_settings(settings: Settings) -> None:
@@ -81,4 +83,5 @@ def build_container(settings: Settings) -> Container:
             session_factory, master_key, settings.master_key_version
         ),
         runtime_control=RuntimeControlService(session_factory),
+        ingestion=IngestionRuntime(session_factory, master_key),
     )

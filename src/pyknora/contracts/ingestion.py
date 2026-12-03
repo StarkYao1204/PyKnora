@@ -8,21 +8,58 @@ from __future__ import annotations
 
 from collections.abc import Awaitable
 from typing import Literal, Protocol, Self, runtime_checkable
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
-from pyknora.contracts.enums import SourceType
+from pyknora.contracts.enums import IngestStage, JobStatus, SourceType
 from pyknora.contracts.identity import AuthContext
 
 
+class ParsedPage(BaseModel):
+    """分页文档（如 PDF）的单页文本与字符偏移。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    page_no: StrictInt = Field(ge=1)
+    text: str
+    char_start: StrictInt = Field(ge=0)
+
+
 class ParsedContent(BaseModel):
-    """解析出的全文与来源类型（TXT/MD 主测链路）。"""
+    """解析出的全文、来源类型与可选页级结构（TXT/MD 为空列表，向后兼容）。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     text: str
     source_type: SourceType
     line_count: StrictInt = Field(ge=0)
+    pages: list[ParsedPage] = Field(default_factory=list)
+
+
+class UploadAcceptedResponse(BaseModel):
+    """202 Accepted：异步入库受理响应（幂等命中 SKIPPED 时 job_id 为 None）。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    job_id: UUID | None = None
+    verdict: Literal["NEW", "CHANGED", "UNCHANGED"]
+    document_id: UUID
+    version_id: UUID
+    content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    job_status: Literal["QUEUED", "SKIPPED"]
+
+
+class JobStatusView(BaseModel):
+    """GET /ingestion-jobs/{job_id}：异步入库任务状态与当前阶段。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    job_id: UUID
+    status: JobStatus
+    stage: IngestStage | None = None
+    attempt_no: StrictInt = Field(ge=1)
+    failure_reason: str | None = None
 
 
 class TextChunk(BaseModel):

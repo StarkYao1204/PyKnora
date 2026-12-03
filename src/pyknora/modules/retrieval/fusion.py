@@ -23,9 +23,7 @@ class IndexHit:
     score: float
 
 
-def fuse_hits(
-    hits: list[IndexHit], *, k: int = DEFAULT_RRF_K
-) -> list[tuple[SourceKey, float]]:
+def fuse_hits(hits: list[IndexHit], *, k: int = DEFAULT_RRF_K) -> list[tuple[SourceKey, float]]:
     """按 Reciprocal Rank Fusion 合并两路排名。
 
     两路的分数不可比（余弦相似度 vs ts_rank），因此只看名次：同一片段在

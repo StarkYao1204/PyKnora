@@ -63,7 +63,9 @@ async def _rerank_http(
     runtime: ModelRuntime, query: str, documents: Sequence[str], *, path: str
 ) -> list[float]:
     url = _rerank_url(str(runtime.endpoint or ""), path)
-    api_key = runtime.api_key.get_secret_value() if hasattr(runtime.api_key, "get_secret_value") else ""
+    api_key = (
+        runtime.api_key.get_secret_value() if hasattr(runtime.api_key, "get_secret_value") else ""
+    )
     timeout_s = max(1.0, float(runtime.timeout_ms) / 1000.0)
     headers = {"Content-Type": "application/json"}
     if api_key and api_key != "env-placeholder":

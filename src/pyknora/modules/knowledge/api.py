@@ -93,9 +93,7 @@ async def update_knowledge_base(
     ctx: Annotated[AuthContext, Depends(current_context)],
     svc: Annotated[KnowledgeService, Depends(_get_knowledge)],
 ) -> KbView:
-    return await svc.update_knowledge_base(
-        ctx, kb_id, name=body.name, description=body.description
-    )
+    return await svc.update_knowledge_base(ctx, kb_id, name=body.name, description=body.description)
 
 
 @router.delete(

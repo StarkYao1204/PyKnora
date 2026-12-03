@@ -59,9 +59,9 @@ class KnowledgeVersionJudge:
         document_id, active_version_id = doc_row.document_id, doc_row.active_version_id
         current_ver = None
         if active_version_id is not None:
-            ver_stmt = select(
-                DocumentVersion.version_id, DocumentVersion.content_sha256
-            ).where(DocumentVersion.version_id == active_version_id)
+            ver_stmt = select(DocumentVersion.version_id, DocumentVersion.content_sha256).where(
+                DocumentVersion.version_id == active_version_id
+            )
             current_ver = (await exe.execute(ver_stmt)).first()
 
         if current_ver is not None and current_ver.content_sha256 == content_sha256:
@@ -83,9 +83,7 @@ class KnowledgeVersionJudge:
 class KnowledgePublisher:
     """实现 ``PublishPort``：新版本就绪后原子切换 ``documents.active_version_id``。"""
 
-    async def activate_version(
-        self, ctx: AuthContext, ref: VersionRef, tx: object
-    ) -> Ack:
+    async def activate_version(self, ctx: AuthContext, ref: VersionRef, tx: object) -> Ack:
         exe = _executor(tx)
         doc_stmt = select(Document.document_id).where(
             Document.document_id == ref.document_id,

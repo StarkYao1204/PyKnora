@@ -275,6 +275,7 @@ def build_container(settings: Settings) -> Container:
     chat_provider = ChatProvider(
         model_config.get_runtime, default_temperature=settings.chat_temperature
     )
+
     async def _read_version_text(workspace_id: uuid.UUID, version_id: uuid.UUID) -> str:
         async with session_factory() as db:
             blob = await db.get(SourceBlob, version_id)

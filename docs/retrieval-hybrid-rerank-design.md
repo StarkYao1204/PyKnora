@@ -111,20 +111,22 @@ sequenceDiagram
 ### 4.1 复用（不改）
 
 ```python
-class SourceKey(NamedTuple):        # fusion.py
+class SourceKey(NamedTuple):  # fusion.py
     workspace_id: UUID
     kb_id: UUID
     document_id: UUID
     version_id: UUID
     chunk_id: UUID
 
+
 @dataclass(frozen=True, slots=True)
-class IndexHit:                     # fusion.py，两路召回的单条结果
+class IndexHit:  # fusion.py，两路召回的单条结果
     source: SourceKey
     route: Literal["vector", "keyword"]
     score: float
 
-class Evidence(BaseModel):          # contracts/retrieval.py，对外形状不变
+
+class Evidence(BaseModel):  # contracts/retrieval.py，对外形状不变
     ref: SourceRef
     text: str
     locator: SourceLocator
@@ -141,21 +143,24 @@ RerankCall = Callable[[UUID, str, Sequence[str]], Awaitable[list[float] | None]]
 # 首参是 workspace_id（不传 AuthContext，避免检索模块依赖身份契约）；
 # 返回 None 表示「未配置」，抛异常表示「调用失败」
 
+
 @dataclass(frozen=True, slots=True)
 class RerankOutcome:
-    scores: list[float] | None      # None 即降级
+    scores: list[float] | None  # None 即降级
     mode: Literal["RERANK", "RRF_ONLY"]
-    reason: str | None              # 见第 6 节降级矩阵
+    reason: str | None  # 见第 6 节降级矩阵
+
 
 # modules/retrieval/service.py
 @dataclass(frozen=True, slots=True)
 class RetrievalTrace:
     mode: Literal["RERANK", "RRF_ONLY"]
     degraded_reason: str | None
-    rrf_candidates: int             # 去重融合后的候选数
-    rerank_candidates: int          # 实际送入精排的条数
-    evidence_count: int             # 阈值筛选后的条数
+    rrf_candidates: int  # 去重融合后的候选数
+    rerank_candidates: int  # 实际送入精排的条数
+    evidence_count: int  # 阈值筛选后的条数
     elapsed_ms: float
+
 
 @dataclass(frozen=True, slots=True)
 class RetrievalOutcome:
@@ -171,8 +176,8 @@ class RetrievalOutcome:
 ```python
 DEFAULT_RRF_K = 60
 
-def fuse_hits(hits: list[IndexHit], *, k: int = DEFAULT_RRF_K) -> list[tuple[SourceKey, float]]:
-    ...
+
+def fuse_hits(hits: list[IndexHit], *, k: int = DEFAULT_RRF_K) -> list[tuple[SourceKey, float]]: ...
 ```
 
 - 只把 `60` 换成 `k`，排序、去重、`len(seen)` 计名次的逻辑一字不动。

@@ -9,7 +9,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from pyknora.contracts.enums import ActorType, JobStatus, JobType, Role, VersionStatus, VersionVerdict
+from pyknora.contracts.enums import (
+    ActorType,
+    JobStatus,
+    JobType,
+    Role,
+    VersionStatus,
+    VersionVerdict,
+)
 from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.knowledge import JobPayloadV1, SourceRef, VersionRef
 from pyknora.modules.ingestion import models as ingestion_models  # noqa: F401
@@ -50,7 +57,11 @@ async def test_job_payload_and_unpublished_version_recovery_and_real_excerpt() -
     # 1. 模拟登记了文档和版本，但尚未发布（active_version_id 仍为 None）
     doc = await doc_svc.create_document(ctx, kb_id=kb_id, title="规程.md", source_type="upload")
     ver = await doc_svc.register_version(
-        ctx, document_id=doc.document_id, version_no=1, content_sha256=sha, status=VersionStatus.QUEUED
+        ctx,
+        document_id=doc.document_id,
+        version_no=1,
+        content_sha256=sha,
+        status=VersionStatus.QUEUED,
     )
 
     # 2. 重传相同内容：因为尚未生效，绝不能误判为 UNCHANGED
@@ -80,7 +91,12 @@ async def test_job_payload_and_unpublished_version_recovery_and_real_excerpt() -
     async with session_factory() as db:
         await publisher.activate_version(
             ctx,
-            VersionRef(workspace_id=ws_id, kb_id=kb_id, document_id=doc.document_id, version_id=ver.version_id),
+            VersionRef(
+                workspace_id=ws_id,
+                kb_id=kb_id,
+                document_id=doc.document_id,
+                version_id=ver.version_id,
+            ),
             db,
         )
         await db.commit()

@@ -58,7 +58,9 @@ async def upload_and_ingest_document(
 
     filename = (file.filename or "untitled.txt").strip()
     if not filename.lower().endswith(_ALLOWED_SUFFIXES):
-        raise DomainError("UNSUPPORTED_FILE_TYPE", "第一阶段仅支持上传 .txt 或 .md 文件。", status_code=400)
+        raise DomainError(
+            "UNSUPPORTED_FILE_TYPE", "第一阶段仅支持上传 .txt 或 .md 文件。", status_code=400
+        )
 
     raw = await file.read()
     if not raw:
@@ -72,7 +74,11 @@ async def upload_and_ingest_document(
             ctx, kb_id, filename, content_sha256, db
         )
 
-    if decision.verdict == VersionVerdict.UNCHANGED and decision.document_id and decision.version_id:
+    if (
+        decision.verdict == VersionVerdict.UNCHANGED
+        and decision.document_id
+        and decision.version_id
+    ):
         return UploadIngestResponse(
             verdict=decision.verdict.value,
             document_id=decision.document_id,

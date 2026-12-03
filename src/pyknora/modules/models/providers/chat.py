@@ -59,7 +59,10 @@ class ChatProvider:
         runtime = await self._get_runtime(ctx.workspace_id, ModelType.CHAT, None)
         if runtime.provider.casefold() == "mock":
             # 离线确定性回答：摘要引用片段，便于无外网/无 Key 时端到端验收
-            return (f"[Mock Chat · {runtime.model_name}] 已基于授权证据生成答复：\n{user_prompt[:300]}", runtime.model_name)
+            return (
+                f"[Mock Chat · {runtime.model_name}] 已基于授权证据生成答复：\n{user_prompt[:300]}",
+                runtime.model_name,
+            )
 
         llm = self._build_langchain_model(runtime)
         response = await llm.ainvoke(

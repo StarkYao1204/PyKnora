@@ -91,9 +91,7 @@ class RerankPipelineTests(IsolatedAsyncioTestCase):
         async def rerank(_, query, documents):
             return [0.2, 0.9]
 
-        service, _ = self.build(
-            hits, texts, rerank, limit=2, candidate_pool=2, rerank_top_n=2
-        )
+        service, _ = self.build(hits, texts, rerank, limit=2, candidate_pool=2, rerank_top_n=2)
         outcome = await service.search(scope(), "住宿", object())
 
         self.assertEqual(outcome.trace.mode, "RERANK")
@@ -151,9 +149,7 @@ class RerankPipelineTests(IsolatedAsyncioTestCase):
         async def broken(_, query, documents):
             raise RuntimeError("上游炸了")
 
-        service, _ = self.build(
-            hits, texts, broken, limit=2, candidate_pool=2, rerank_top_n=2
-        )
+        service, _ = self.build(hits, texts, broken, limit=2, candidate_pool=2, rerank_top_n=2)
         outcome = await service.search(scope(), "差旅", object())
 
         self.assertEqual(outcome.trace.degraded_reason, "ERROR")
@@ -195,9 +191,7 @@ class RerankPipelineTests(IsolatedAsyncioTestCase):
         )
         outcome = await service.search(scope(), "差旅", object())
 
-        self.assertEqual(
-            [item.ref.chunk_id for item in outcome.evidence], [SOURCE.chunk_id]
-        )
+        self.assertEqual([item.ref.chunk_id for item in outcome.evidence], [SOURCE.chunk_id])
 
     async def test_relative_floor_filters_against_top_score(self):
         hits = [IndexHit(SOURCE, "vector", 0.9), IndexHit(SECOND, "vector", 0.8)]
@@ -255,9 +249,7 @@ class RerankPipelineTests(IsolatedAsyncioTestCase):
     def test_relative_floor_must_stay_within_unit_interval(self):
         for value in (-0.1, 1.1):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                RetrievalService(
-                    AsyncMock(), AsyncMock(), AsyncMock(), rerank_relative_floor=value
-                )
+                RetrievalService(AsyncMock(), AsyncMock(), AsyncMock(), rerank_relative_floor=value)
 
     async def test_rrf_threshold_applies_only_when_degraded(self):
         hits = [
@@ -271,9 +263,7 @@ class RerankPipelineTests(IsolatedAsyncioTestCase):
         outcome = await service.search(scope(), "差旅", object())
 
         # SOURCE 两路命中约 0.0328，SECOND 单路约 0.0164
-        self.assertEqual(
-            [item.ref.chunk_id for item in outcome.evidence], [SOURCE.chunk_id]
-        )
+        self.assertEqual([item.ref.chunk_id for item in outcome.evidence], [SOURCE.chunk_id])
 
     async def test_unreadable_excerpt_is_skipped_before_rerank(self):
         hits = [IndexHit(SOURCE, "vector", 0.9), IndexHit(SECOND, "vector", 0.8)]
@@ -293,9 +283,7 @@ class RerankPipelineTests(IsolatedAsyncioTestCase):
         outcome = await service.search(scope(), "差旅", object())
 
         self.assertEqual(received, ["住宿标准"])
-        self.assertEqual(
-            [item.ref.chunk_id for item in outcome.evidence], [SECOND.chunk_id]
-        )
+        self.assertEqual([item.ref.chunk_id for item in outcome.evidence], [SECOND.chunk_id])
 
     async def test_reads_bounded_by_rerank_top_n(self):
         hits = [IndexHit(key(index), "vector", 1.0 - index * 0.01) for index in range(8)]
@@ -318,9 +306,7 @@ class RerankPipelineTests(IsolatedAsyncioTestCase):
         async def rerank(_, query, documents):
             return [0.9, 0.4]
 
-        service, _ = self.build(
-            hits, texts, rerank, limit=2, candidate_pool=2, rerank_top_n=2
-        )
+        service, _ = self.build(hits, texts, rerank, limit=2, candidate_pool=2, rerank_top_n=2)
         outcome = await service.search(scope(), "差旅", object())
 
         self.assertEqual(outcome.trace.rrf_candidates, 2)

@@ -48,9 +48,7 @@ class ParseScoreTests(TestCase):
         self.assertEqual(
             _parse_scores({"results": [{"index": 0, "relevance_score": 0.9}]}, 1), [0.9]
         )
-        self.assertEqual(
-            _parse_scores({"data": [{"index": 0, "score": 0.7}]}, 1), [0.7]
-        )
+        self.assertEqual(_parse_scores({"data": [{"index": 0, "score": 0.7}]}, 1), [0.7])
         self.assertEqual(
             _parse_scores({"output": {"results": [{"index": 1, "relevance_score": 0.3}]}}, 2),
             [0.0, 0.3],
@@ -128,9 +126,7 @@ class RerankProviderTests(IsolatedAsyncioTestCase):
                 captured["headers"] = headers
                 return FakeResponse()
 
-        with patch(
-            "pyknora.modules.models.providers.rerank.httpx.AsyncClient", FakeClient
-        ):
+        with patch("pyknora.modules.models.providers.rerank.httpx.AsyncClient", FakeClient):
             provider = RerankProvider(AsyncMock(return_value=self.runtime))
             scores = await provider(self.workspace_id, "差旅", ["文本"])
 

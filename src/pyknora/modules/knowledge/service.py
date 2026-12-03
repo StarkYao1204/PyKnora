@@ -68,7 +68,8 @@ class KnowledgeService:
         session_factory: sessionmaker[AsyncSession],
         authz: AuthzPort,
         *,
-        on_kb_deleted: Callable[[uuid.UUID, uuid.UUID, AsyncSession], Awaitable[None]] | None = None,
+        on_kb_deleted: Callable[[uuid.UUID, uuid.UUID, AsyncSession], Awaitable[None]]
+        | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._authz = authz

@@ -9,6 +9,9 @@ import pytest
 from pyknora.contracts.enums import ActorType, GrantLevel, Role
 from pyknora.contracts.errors import DomainError
 from pyknora.contracts.identity import AuthContext, KbGrantInput, MemberInput, RolePatch
+from pyknora.modules.identity.accounts.repository import UserRepository
+from pyknora.modules.identity.tenancy.repository import MemberRepository
+from pyknora.modules.identity.tenancy.schemas import CreateWorkspaceUserInput
 
 
 def _ctx(actor_id: uuid.UUID, ws_id: uuid.UUID, role: Role) -> AuthContext:
@@ -86,6 +89,37 @@ async def test_remove_last_admin_forbidden(tenancy, seed) -> None:
     with pytest.raises(DomainError) as exc:
         await tenancy.remove_member(_ctx(adm, ws_id, Role.WORKSPACE_ADMIN), adm)
     assert exc.value.code == "INVALID_STATE"
+
+
+async def test_demotion_checks_current_administrator_role(tenancy, seed) -> None:
+    adm, con, _, ws_id, _ = await seed()
+    admin_ctx = _ctx(adm, ws_id, Role.WORKSPACE_ADMIN)
+    with pytest.raises(DomainError) as last_admin:
+        await tenancy.patch_member(admin_ctx, adm, RolePatch(role=Role.CONTRIBUTOR))
+    assert last_admin.value.code == "INVALID_STATE"
+
+    await tenancy.patch_member(admin_ctx, con, RolePatch(role=Role.WORKSPACE_ADMIN))
+    await tenancy.patch_member(admin_ctx, adm, RolePatch(role=Role.CONTRIBUTOR))
+    with pytest.raises(DomainError) as stale_context:
+        await tenancy.remove_member(admin_ctx, con)
+    assert stale_context.value.code == "FORBIDDEN"
+
+
+async def test_create_user_rolls_back_when_member_insert_fails(
+    tenancy, seed, session_factory, monkeypatch
+) -> None:
+    async def fail_member_insert(self, session, member):
+        raise RuntimeError("member insert failed")
+
+    adm, _, _, ws_id, _ = await seed()
+    monkeypatch.setattr(MemberRepository, "add", fail_member_insert)
+    body = CreateWorkspaceUserInput(
+        username="new-member", password="abcde" * 3, role=Role.KNOWLEDGE_USER
+    )
+    with pytest.raises(RuntimeError, match="member insert failed"):
+        await tenancy.create_workspace_user(_ctx(adm, ws_id, Role.WORKSPACE_ADMIN), body)
+    async with session_factory() as session:
+        assert await UserRepository().get_by_username(session, body.username) is None
 
 
 async def test_add_use_member_forces_no_create(tenancy, seed, create_user) -> None:

@@ -33,6 +33,14 @@ class WorkspaceRepository:
     async def get(self, session: AsyncSession, workspace_id: uuid.UUID) -> Workspace | None:
         return await session.get(Workspace, workspace_id)
 
+    async def lock_active(self, session: AsyncSession, workspace_id: uuid.UUID) -> bool:
+        result = await session.execute(
+            select(Workspace.workspace_id)
+            .where(Workspace.workspace_id == workspace_id, Workspace.deleted_at.is_(None))
+            .with_for_update()
+        )
+        return result.scalar_one_or_none() is not None
+
     async def add(self, session: AsyncSession, workspace: Workspace) -> Workspace:
         session.add(workspace)
         await session.flush()
@@ -44,7 +52,11 @@ class WorkspaceRepository:
         q = (
             select(WorkspaceMember, Workspace)
             .join(Workspace, WorkspaceMember.workspace_id == Workspace.workspace_id)
-            .where(WorkspaceMember.user_id == user_id, Workspace.deleted_at.is_(None))
+            .where(
+                WorkspaceMember.user_id == user_id,
+                WorkspaceMember.enabled.is_(True),
+                Workspace.deleted_at.is_(None),
+            )
         )
         if cursor:
             c_dt, c_ws = decode_keyset(cursor)
@@ -91,9 +103,18 @@ class MemberRepository:
             .where(
                 WorkspaceMember.workspace_id == workspace_id,
                 WorkspaceMember.role == Role.WORKSPACE_ADMIN.value,
+                WorkspaceMember.enabled.is_(True),
             )
         )
         return result.scalar_one()
+
+    async def has_other_workspace(
+        self, session: AsyncSession, workspace_id: uuid.UUID, user_id: uuid.UUID
+    ) -> bool:
+        membership = select(WorkspaceMember.user_id).where(
+            WorkspaceMember.user_id == user_id, WorkspaceMember.workspace_id != workspace_id
+        )
+        return bool(await session.scalar(select(membership.exists())))
 
     async def list_page(
         self,

@@ -43,14 +43,19 @@ def session_is_active(auth_session: AuthSession, now: datetime) -> bool:
 
 
 class UserRepository:
-    async def get_by_username(self, session: AsyncSession, username: str) -> User | None:
-        result = await session.execute(
-            select(User).where(User.username == normalize_username(username))
-        )
+    async def get_by_username(
+        self, session: AsyncSession, username: str, *, for_update: bool = False
+    ) -> User | None:
+        query = select(User).where(User.username == normalize_username(username))
+        if for_update:
+            query = query.with_for_update()
+        result = await session.execute(query)
         return result.scalar_one_or_none()
 
-    async def get_by_id(self, session: AsyncSession, user_id: uuid.UUID) -> User | None:
-        return await session.get(User, user_id)
+    async def get_by_id(
+        self, session: AsyncSession, user_id: uuid.UUID, *, for_update: bool = False
+    ) -> User | None:
+        return await session.get(User, user_id, with_for_update=for_update)
 
     async def add(self, session: AsyncSession, user: User) -> User:
         session.add(user)

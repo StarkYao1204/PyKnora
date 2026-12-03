@@ -11,11 +11,17 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request, Response
 
 from pyknora.contracts.common import Ack, ApiResponse, CsrfView
-from pyknora.contracts.identity import LoginInput, SessionView, UserView
+from pyknora.contracts.identity import AuthPrincipal, LoginInput, SessionView, UserView
+from pyknora.modules.identity.accounts.schemas import ChangePasswordInput
 from pyknora.modules.identity.accounts.service import IdentityService
 from pyknora.settings import Settings
 from pyknora.shared.security.csrf import generate_csrf_token
-from pyknora.shared.web.dependencies import get_identity, get_settings, require_csrf
+from pyknora.shared.web.dependencies import (
+    current_principal,
+    get_identity,
+    get_settings,
+    require_csrf,
+)
 from pyknora.shared.web.request_context import request_id_of
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -50,10 +56,7 @@ def _clear_cookies(response: Response, settings: Settings) -> None:
 
 
 def _client_ip(request: Request) -> str:
-    """取真实客户端 IP：反代（nginx）追加的 X-Forwarded-For 末位，回退直连地址。"""
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[-1].strip()
+    """Use the ASGI peer address after the server applies its trusted proxy policy."""
     return request.client.host if request.client else "unknown"
 
 
@@ -110,3 +113,19 @@ async def me(
     token = request.cookies.get(settings.session_cookie_name)
     user = await identity.get_user(token)
     return ApiResponse(data=user, request_id=request_id_of(request))
+
+
+@router.post("/change-password", response_model=ApiResponse[Ack])
+async def change_password(
+    request: Request,
+    body: ChangePasswordInput,
+    principal: Annotated[AuthPrincipal, Depends(current_principal)],
+    identity: Annotated[IdentityService, Depends(get_identity)],
+    _: Annotated[None, Depends(require_csrf)],
+) -> ApiResponse[Ack]:
+    await identity.change_password(
+        principal.user_id,
+        body.current_password.get_secret_value(),
+        body.new_password.get_secret_value(),
+    )
+    return ApiResponse(data=Ack(), request_id=request_id_of(request))

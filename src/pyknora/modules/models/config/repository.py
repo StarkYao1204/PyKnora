@@ -76,11 +76,15 @@ class ModelConfigRepository:
         model_type: ModelType,
         limit: int,
         cursor: str | None,
+        *,
+        probed_only: bool = False,
     ) -> tuple[list[ModelConfig], str | None]:
         q = select(ModelConfig).where(
             ModelConfig.workspace_id == workspace_id,
             ModelConfig.model_type == model_type.value,
         )
+        if probed_only:
+            q = q.where(ModelConfig.probe_result["ok"].as_boolean().is_(True))
         if cursor:
             c_dt, c_id = decode_keyset(cursor)
             q = q.where(

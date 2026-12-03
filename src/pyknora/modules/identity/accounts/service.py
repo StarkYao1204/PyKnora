@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import secrets
 import uuid
+from asyncio import to_thread
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -24,7 +25,7 @@ from pyknora.modules.identity.accounts.repository import (
     session_is_active,
     utc_now,
 )
-from pyknora.shared.security.passwords import verify_password
+from pyknora.shared.security.passwords import hash_password, verify_password
 from pyknora.shared.web.errors import invalid_credentials, session_required
 
 
@@ -75,30 +76,40 @@ class IdentityService:
         self, username: str, password: str, client_ip: str | None = None
     ) -> LoginResult:
         key = client_ip or "__unknown__"
-        self._rate_limiter.check(key)
         async with self._tx() as session:
+            bucket = await self._rate_limiter.acquire(session, key)
             user = await self._users.get_by_username(session, username)
-            if user is None or not verify_password(password, user.password_hash):
-                self._rate_limiter.record_failure(key)
-                raise invalid_credentials()
-            token = secrets.token_urlsafe(32)
-            auth_session = AuthSession(
-                auth_session_id=uuid.uuid4(),
-                user_id=user.user_id,
-                token_hash=hash_session_token(token),
-                expires_at=utc_now() + timedelta(seconds=self._session_ttl),
-            )
-            await self._sessions.add(session, auth_session)
-        self._rate_limiter.reset(key)
-        return LoginResult(
-            session_token=token,
-            expires_at=auth_session.expires_at,
-            user=UserView(
-                user_id=user.user_id,
-                username=user.username,
-                display_name=user.display_name,
-            ),
-        )
+            if user is not None and await to_thread(verify_password, password, user.password_hash):
+                token = secrets.token_urlsafe(32)
+                auth_session = AuthSession(
+                    auth_session_id=uuid.uuid4(),
+                    user_id=user.user_id,
+                    token_hash=hash_session_token(token),
+                    expires_at=utc_now() + timedelta(seconds=self._session_ttl),
+                )
+                await self._sessions.add(session, auth_session)
+                await session.delete(bucket)
+                return LoginResult(
+                    session_token=token,
+                    expires_at=auth_session.expires_at,
+                    user=UserView(
+                        user_id=user.user_id, username=user.username, display_name=user.display_name
+                    ),
+                )
+            await self._rate_limiter.record_failure(session, bucket)
+        # Failed attempts must be committed before returning the authentication error.
+        raise invalid_credentials()
+
+    async def change_password(
+        self, user_id: uuid.UUID, current_password: str, new_password: str
+    ) -> None:
+        async with self._tx() as session:
+            user = await self._users.get_by_id(session, user_id, for_update=True)
+            if user is None:
+                raise session_required()
+            if not await to_thread(verify_password, current_password, user.password_hash):
+                raise invalid_credentials("当前密码不正确。")
+            user.password_hash = await to_thread(hash_password, new_password)
 
     async def logout(self, token: str | None) -> None:
         """注销服务端会话；无令牌或已注销时幂等返回。"""

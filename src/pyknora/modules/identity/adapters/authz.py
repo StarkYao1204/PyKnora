@@ -11,7 +11,7 @@ import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from sqlalchemy.orm import sessionmaker
 
 from pyknora.contracts.enums import ActorType, GrantLevel, Role
@@ -48,14 +48,28 @@ def _effective_level(role: Role, grant: KbAccess | None) -> GrantLevel | None:
     return granted
 
 
+async def _require_enabled_member(
+    session: AsyncSession, workspace_id: uuid.UUID, user_id: uuid.UUID
+) -> WorkspaceMember:
+    member = await session.get(WorkspaceMember, (workspace_id, user_id), populate_existing=True)
+    if member is None or not member.enabled:
+        raise forbidden()
+    return member
+
+
 class AuthzAdapter:
     def __init__(self, session_factory: sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
 
     @asynccontextmanager
-    async def _session(self, tx: Transaction | None) -> AsyncIterator[AsyncSession]:
+    async def _session(
+        self, tx: Transaction | AsyncConnection | None
+    ) -> AsyncIterator[AsyncSession]:
         """tx 传入时复用外层事务；否则自开会话并负责提交/回滚/关闭。"""
-        if tx is not None:
+        if isinstance(tx, AsyncConnection):
+            async with AsyncSession(bind=tx, join_transaction_mode="rollback_only") as session:
+                yield session
+        elif tx is not None:
             yield tx.session
         else:
             session = self._session_factory()
@@ -83,9 +97,7 @@ class AuthzAdapter:
             workspace = await session.get(Workspace, workspace_id)
             if workspace is None or workspace.deleted_at is not None:
                 raise forbidden()
-            member = await session.get(WorkspaceMember, (workspace_id, principal.user_id))
-            if member is None:
-                raise forbidden()
+            member = await _require_enabled_member(session, workspace_id, principal.user_id)
             return AuthContext(
                 request_id=request_id,
                 actor_type=ActorType.USER,
@@ -99,6 +111,9 @@ class AuthzAdapter:
         self, ctx: AuthContext, kb_ids: Sequence[uuid.UUID], action: GrantLevel
     ) -> AuthorizedScope:
         async with self._session_factory() as session:
+            if ctx.actor_type == ActorType.USER:
+                member = await _require_enabled_member(session, ctx.workspace_id, ctx.actor_id)
+                ctx = ctx.model_copy(update={"role": Role(member.role)})
             await self._require_in_session(session, ctx, kb_ids, action)
             return AuthorizedScope(context=ctx, kb_ids=list(kb_ids), action=action)
 
@@ -108,12 +123,10 @@ class AuthzAdapter:
         user_id: uuid.UUID,
         kb_ids: Sequence[uuid.UUID],
         action: GrantLevel,
-        tx: Transaction | None = None,
+        tx: Transaction | AsyncConnection | None = None,
     ) -> AuthorizedScope:
         async with self._session(tx) as session:
-            member = await session.get(WorkspaceMember, (workspace_id, user_id))
-            if member is None:
-                raise forbidden()
+            member = await _require_enabled_member(session, workspace_id, user_id)
             ctx = AuthContext(
                 request_id=uuid.uuid4(),
                 actor_type=ActorType.USER,
@@ -167,9 +180,7 @@ class AuthzAdapter:
         以 DB 成员记录为准（零信任），不依赖 ctx.role 之外可被伪造的输入。
         """
         async with self._session(tx) as session:
-            member = await session.get(WorkspaceMember, (ctx.workspace_id, ctx.actor_id))
-            if member is None:
-                raise forbidden()
+            member = await _require_enabled_member(session, ctx.workspace_id, ctx.actor_id)
             role = Role(member.role)
             allowed = role == Role.WORKSPACE_ADMIN or (
                 role == Role.CONTRIBUTOR and member.can_create_kb

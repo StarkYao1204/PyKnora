@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Uuid, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, Uuid, func, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from pyknora.shared.db.base import Base
@@ -34,6 +34,9 @@ class WorkspaceMember(Base):
     )
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.user_id"), primary_key=True)
     role: Mapped[str] = mapped_column(String(32), nullable=False)
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true()
+    )
     can_create_kb: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )

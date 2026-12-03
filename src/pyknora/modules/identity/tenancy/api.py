@@ -18,9 +18,14 @@ from pyknora.contracts.identity import (
     KbGrantInput,
     KbGrantView,
     MemberInput,
-    MemberView,
     RolePatch,
     WorkspaceView,
+)
+from pyknora.modules.identity.tenancy.schemas import (
+    CreateWorkspaceUserInput,
+    MemberAccessInput,
+    ResetPasswordInput,
+    WorkspaceMemberView,
 )
 from pyknora.modules.identity.tenancy.service import TenancyService
 from pyknora.shared.web.dependencies import (
@@ -61,30 +66,48 @@ async def get_workspace(
     return ApiResponse(data=result, request_id=request_id_of(request))
 
 
-@router.get("/{workspace_id}/members", response_model=ApiResponse[Page[MemberView]])
+@router.get("/{workspace_id}/members", response_model=ApiResponse[Page[WorkspaceMemberView]])
 async def list_members(
     request: Request,
     ctx: Annotated[AuthContext, Depends(require_admin)],
     tenancy: Annotated[TenancyService, Depends(get_tenancy)],
     page: Annotated[PageRequest, Depends(page_params)],
-) -> ApiResponse[Page[MemberView]]:
+) -> ApiResponse[Page[WorkspaceMemberView]]:
     result = await tenancy.list_members(ctx, page.limit, page.cursor)
     return ApiResponse(data=result, request_id=request_id_of(request))
 
 
-@router.post("/{workspace_id}/members", response_model=ApiResponse[MemberView], status_code=201)
+@router.post(
+    "/{workspace_id}/members", response_model=ApiResponse[WorkspaceMemberView], status_code=201
+)
 async def add_member(
     request: Request,
     body: MemberInput,
     ctx: Annotated[AuthContext, Depends(require_admin)],
     tenancy: Annotated[TenancyService, Depends(get_tenancy)],
     _: Annotated[None, Depends(require_csrf)],
-) -> ApiResponse[MemberView]:
+) -> ApiResponse[WorkspaceMemberView]:
     result = await tenancy.add_member(ctx, body)
     return ApiResponse(data=result, request_id=request_id_of(request))
 
 
-@router.patch("/{workspace_id}/members/{user_id}", response_model=ApiResponse[MemberView])
+@router.post(
+    "/{workspace_id}/members/create-user",
+    response_model=ApiResponse[WorkspaceMemberView],
+    status_code=201,
+)
+async def create_workspace_user(
+    request: Request,
+    body: CreateWorkspaceUserInput,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+    tenancy: Annotated[TenancyService, Depends(get_tenancy)],
+    _: Annotated[None, Depends(require_csrf)],
+) -> ApiResponse[WorkspaceMemberView]:
+    result = await tenancy.create_workspace_user(ctx, body)
+    return ApiResponse(data=result, request_id=request_id_of(request))
+
+
+@router.patch("/{workspace_id}/members/{user_id}", response_model=ApiResponse[WorkspaceMemberView])
 async def patch_member(
     request: Request,
     user_id: uuid.UUID,
@@ -92,9 +115,37 @@ async def patch_member(
     ctx: Annotated[AuthContext, Depends(require_admin)],
     tenancy: Annotated[TenancyService, Depends(get_tenancy)],
     _: Annotated[None, Depends(require_csrf)],
-) -> ApiResponse[MemberView]:
+) -> ApiResponse[WorkspaceMemberView]:
     result = await tenancy.patch_member(ctx, user_id, body)
     return ApiResponse(data=result, request_id=request_id_of(request))
+
+
+@router.put(
+    "/{workspace_id}/members/{user_id}/access", response_model=ApiResponse[WorkspaceMemberView]
+)
+async def set_member_access(
+    request: Request,
+    user_id: uuid.UUID,
+    body: MemberAccessInput,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+    tenancy: Annotated[TenancyService, Depends(get_tenancy)],
+    _: Annotated[None, Depends(require_csrf)],
+) -> ApiResponse[WorkspaceMemberView]:
+    result = await tenancy.set_member_access(ctx, user_id, enabled=body.enabled)
+    return ApiResponse(data=result, request_id=request_id_of(request))
+
+
+@router.post("/{workspace_id}/members/{user_id}/reset-password", response_model=ApiResponse[Ack])
+async def reset_member_password(
+    request: Request,
+    user_id: uuid.UUID,
+    body: ResetPasswordInput,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+    tenancy: Annotated[TenancyService, Depends(get_tenancy)],
+    _: Annotated[None, Depends(require_csrf)],
+) -> ApiResponse[Ack]:
+    await tenancy.reset_member_password(ctx, user_id, body.new_password.get_secret_value())
+    return ApiResponse(data=Ack(), request_id=request_id_of(request))
 
 
 @router.delete("/{workspace_id}/members/{user_id}", response_model=ApiResponse[Ack])

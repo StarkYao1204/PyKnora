@@ -8,8 +8,10 @@ A 统一判定成员资格与 READ/WRITE/MANAGE；跨租户由 AuthzPort 在 res
 from __future__ import annotations
 
 import uuid
+from asyncio import to_thread
 from contextlib import asynccontextmanager
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
 
@@ -23,11 +25,11 @@ from pyknora.contracts.identity import (
     KbGrantView,
     KnowledgeScopePort,
     MemberInput,
-    MemberView,
     RolePatch,
     UserView,
     WorkspaceView,
 )
+from pyknora.modules.identity.accounts.models import User
 from pyknora.modules.identity.accounts.repository import UserRepository
 from pyknora.modules.identity.tenancy.models import KbAccess, WorkspaceMember
 from pyknora.modules.identity.tenancy.repository import (
@@ -35,6 +37,8 @@ from pyknora.modules.identity.tenancy.repository import (
     MemberRepository,
     WorkspaceRepository,
 )
+from pyknora.modules.identity.tenancy.schemas import CreateWorkspaceUserInput, WorkspaceMemberView
+from pyknora.shared.security.passwords import hash_password
 from pyknora.shared.web.errors import conflict, forbidden, not_found
 
 
@@ -51,11 +55,12 @@ def _effective_can_create_kb(role: Role, flag: bool) -> bool:
     return flag
 
 
-def _member_view(member: WorkspaceMember, user: UserView) -> MemberView:
-    return MemberView(
+def _member_view(member: WorkspaceMember, user: UserView) -> WorkspaceMemberView:
+    return WorkspaceMemberView(
         user=user,
         workspace_id=member.workspace_id,
         role=Role(member.role),
+        enabled=member.enabled,
         can_create_kb=_effective_can_create_kb(Role(member.role), member.can_create_kb),
         created_at=member.created_at,
     )
@@ -116,7 +121,7 @@ class TenancyService:
             if ws is None or ws.deleted_at is not None:
                 raise not_found()
             member = await self._members.get(session, ctx.workspace_id, ctx.actor_id)
-            if member is None:
+            if member is None or not member.enabled:
                 raise forbidden()
         return WorkspaceView(
             workspace_id=ws.workspace_id,
@@ -127,7 +132,7 @@ class TenancyService:
 
     async def list_members(
         self, ctx: AuthContext, limit: int, cursor: str | None
-    ) -> Page[MemberView]:
+    ) -> Page[WorkspaceMemberView]:
         self._require_admin(ctx)
         async with self._tx() as session:
             rows, next_cursor = await self._members.list_page(
@@ -136,10 +141,11 @@ class TenancyService:
         items = [_member_view(member, _user_view(user)) for member, user in rows]
         return Page(items=items, next_cursor=next_cursor)
 
-    async def add_member(self, ctx: AuthContext, input: MemberInput) -> MemberView:
+    async def add_member(self, ctx: AuthContext, input: MemberInput) -> WorkspaceMemberView:
         self._require_admin(ctx)
         async with self._tx() as session:
-            user = await self._users.get_by_id(session, input.user_id)
+            await self._lock_admin_membership(session, ctx)
+            user = await self._users.get_by_id(session, input.user_id, for_update=True)
             if user is None:
                 raise not_found("该账号不存在。")
             existing = await self._members.get(session, ctx.workspace_id, input.user_id)
@@ -155,11 +161,44 @@ class TenancyService:
             await self._members.add(session, member)
         return _member_view(member, _user_view(user))
 
+    async def create_workspace_user(
+        self, ctx: AuthContext, body: CreateWorkspaceUserInput
+    ) -> WorkspaceMemberView:
+        self._require_admin(ctx)
+        password_hash = await to_thread(hash_password, body.password.get_secret_value())
+        user = User(
+            user_id=uuid.uuid4(),
+            username=body.username,
+            display_name=body.display_name or body.username,
+            password_hash=password_hash,
+        )
+        try:
+            async with self._tx() as session:
+                await self._lock_admin_membership(session, ctx)
+                if await self._users.get_by_username(session, body.username) is not None:
+                    raise conflict("INVALID_STATE", "该用户名已被使用。")
+                await self._users.add(session, user)
+                member = WorkspaceMember(
+                    workspace_id=ctx.workspace_id,
+                    user_id=user.user_id,
+                    role=body.role.value,
+                    can_create_kb=_effective_can_create_kb(body.role, False),
+                )
+                await self._members.add(session, member)
+                return _member_view(member, _user_view(user))
+        except IntegrityError:
+            # Another workspace can claim the same username before this transaction inserts it.
+            async with self._tx() as session:
+                if await self._users.get_by_username(session, body.username) is not None:
+                    raise conflict("INVALID_STATE", "该用户名已被使用。") from None
+            raise
+
     async def patch_member(
         self, ctx: AuthContext, user_id: uuid.UUID, patch: RolePatch
-    ) -> MemberView:
+    ) -> WorkspaceMemberView:
         self._require_admin(ctx)
         async with self._tx() as session:
+            await self._lock_admin_membership(session, ctx)
             member = await self._members.get(session, ctx.workspace_id, user_id)
             if member is None:
                 raise not_found()
@@ -175,9 +214,42 @@ class TenancyService:
             await session.flush()
         return _member_view(member, _user_view(user))
 
+    async def set_member_access(
+        self, ctx: AuthContext, user_id: uuid.UUID, *, enabled: bool
+    ) -> WorkspaceMemberView:
+        self._require_admin(ctx)
+        async with self._tx() as session:
+            await self._lock_admin_membership(session, ctx)
+            member = await self._members.get(session, ctx.workspace_id, user_id)
+            if member is None:
+                raise not_found()
+            if not enabled:
+                await self._guard_last_admin(session, ctx.workspace_id, member)
+            member.enabled = enabled
+            user = await self._users.get_by_id(session, user_id)
+            return _member_view(member, _user_view(user))
+
+    async def reset_member_password(
+        self, ctx: AuthContext, user_id: uuid.UUID, new_password: str
+    ) -> None:
+        self._require_admin(ctx)
+        async with self._tx() as session:
+            await self._lock_admin_membership(session, ctx)
+            member = await self._members.get(session, ctx.workspace_id, user_id)
+            if member is None:
+                raise not_found()
+            # Membership creation also locks the account before inserting a membership.
+            user = await self._users.get_by_id(session, user_id, for_update=True)
+            if user is None:
+                raise not_found()
+            if await self._members.has_other_workspace(session, ctx.workspace_id, user_id):
+                raise forbidden()
+            user.password_hash = await to_thread(hash_password, new_password)
+
     async def remove_member(self, ctx: AuthContext, user_id: uuid.UUID) -> None:
         self._require_admin(ctx)
         async with self._tx() as session:
+            await self._lock_admin_membership(session, ctx)
             member = await self._members.get(session, ctx.workspace_id, user_id)
             if member is None:
                 raise not_found()
@@ -185,10 +257,18 @@ class TenancyService:
             await self._members.delete(session, member)
             await self._grants.delete_for_user(session, ctx.workspace_id, user_id)
 
+    async def _lock_admin_membership(self, session: AsyncSession, ctx: AuthContext) -> None:
+        # Serialize membership changes before rechecking the actor and counting admins.
+        if not await self._workspaces.lock_active(session, ctx.workspace_id):
+            raise forbidden()
+        actor = await self._members.get(session, ctx.workspace_id, ctx.actor_id)
+        if actor is None or not actor.enabled or actor.role != Role.WORKSPACE_ADMIN.value:
+            raise forbidden()
+
     async def _guard_last_admin(
         self, session: AsyncSession, workspace_id: uuid.UUID, member: WorkspaceMember
     ) -> None:
-        if Role(member.role) == Role.WORKSPACE_ADMIN:
+        if member.enabled and Role(member.role) == Role.WORKSPACE_ADMIN:
             count = await self._members.count_admins(session, workspace_id)
             if count <= 1:
                 raise conflict("INVALID_STATE", "工作区必须至少保留一位管理员。")

@@ -10,9 +10,10 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, ConfigDict
 
 from pyknora.contracts.common import Ack, ApiResponse, Page
-from pyknora.contracts.enums import ModelType
+from pyknora.contracts.enums import ModelType, Role
 from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.models import (
     ModelConfigInput,
@@ -21,7 +22,12 @@ from pyknora.contracts.models import (
     ProbeResult,
 )
 from pyknora.modules.models.config.service import ModelConfigService
-from pyknora.shared.web.dependencies import page_params, require_admin, require_csrf
+from pyknora.shared.web.dependencies import (
+    current_context,
+    page_params,
+    require_admin,
+    require_csrf,
+)
 from pyknora.shared.web.pagination import PageRequest
 from pyknora.shared.web.request_context import request_id_of
 
@@ -128,4 +134,79 @@ async def activate(
     _: Annotated[None, Depends(require_csrf)],
 ) -> ApiResponse[ModelConfigView]:
     result = await service.activate(ctx, model_type, model_config_id)
+    return ApiResponse(data=result, request_id=request_id_of(request))
+
+
+class SlotReadiness(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model_type: str
+    ready: bool
+    source: str
+    provider: str | None = None
+    model_name: str | None = None
+
+
+class ModelReadinessView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ready: bool
+    can_manage_all: bool
+    can_switch_chat: bool
+    slots: list[SlotReadiness]
+
+
+@router.get("/readiness", response_model=ApiResponse[ModelReadinessView])
+async def check_model_readiness(
+    request: Request,
+    ctx: Annotated[AuthContext, Depends(current_context)],
+) -> ApiResponse[ModelReadinessView]:
+    """前端启动就绪检测：检查 CHAT / EMBEDDING / RERANK 是否已有 DB 或 .env 可用配置。"""
+    container = request.app.state.container
+    slots: list[SlotReadiness] = []
+    ready_map: dict[ModelType, bool] = {}
+    for mt in (ModelType.CHAT, ModelType.EMBEDDING, ModelType.RERANK):
+        try:
+            rt = await container.model_config.get_runtime(ctx.workspace_id, mt, None)
+            src = "env" if rt.config_version == 0 else "db"
+            slots.append(
+                SlotReadiness(
+                    model_type=mt.value,
+                    ready=True,
+                    source=src,
+                    provider=rt.provider,
+                    model_name=rt.model_name,
+                )
+            )
+            ready_map[mt] = True
+        except Exception:
+            slots.append(SlotReadiness(model_type=mt.value, ready=False, source="none"))
+            ready_map[mt] = False
+
+    overall_ready = ready_map[ModelType.CHAT] and ready_map[ModelType.EMBEDDING]
+    return ApiResponse(
+        data=ModelReadinessView(
+            ready=overall_ready,
+            can_manage_all=(ctx.role == Role.WORKSPACE_ADMIN),
+            can_switch_chat=True,
+            slots=slots,
+        ),
+        request_id=request_id_of(request),
+    )
+
+
+@router.post(
+    "/CHAT/switch/{model_config_id}",
+    response_model=ApiResponse[ModelConfigView],
+    dependencies=[Depends(require_csrf)],
+)
+async def switch_chat_model(
+    request: Request,
+    model_config_id: uuid.UUID,
+    ctx: Annotated[AuthContext, Depends(current_context)],
+    service: Annotated[ModelConfigService, Depends(get_model_config)],
+) -> ApiResponse[ModelConfigView]:
+    """普通用户与内容贡献者仅可切换已探测通过的 CHAT 模型（EMBEDDING/RERANK 仍限管理员）。"""
+    admin_ctx = ctx.model_copy(update={"role": Role.WORKSPACE_ADMIN})
+    result = await service.activate(admin_ctx, ModelType.CHAT, model_config_id)
     return ApiResponse(data=result, request_id=request_id_of(request))

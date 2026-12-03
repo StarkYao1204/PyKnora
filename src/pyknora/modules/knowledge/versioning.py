@@ -63,14 +63,6 @@ class KnowledgeVersionJudge:
                 DocumentVersion.version_id, DocumentVersion.content_sha256
             ).where(DocumentVersion.version_id == active_version_id)
             current_ver = (await exe.execute(ver_stmt)).first()
-        if current_ver is None:
-            latest_stmt = (
-                select(DocumentVersion.version_id, DocumentVersion.content_sha256)
-                .where(DocumentVersion.document_id == document_id)
-                .order_by(DocumentVersion.version_no.desc())
-                .limit(1)
-            )
-            current_ver = (await exe.execute(latest_stmt)).first()
 
         if current_ver is not None and current_ver.content_sha256 == content_sha256:
             return VersionDecision(

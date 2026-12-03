@@ -290,9 +290,15 @@ _ACTIVATE_VERSION = text("""
     RETURNING document_id
 """)
 
+_MARK_VERSION_READY = text("""
+    UPDATE document_versions
+       SET status = 'READY'
+     WHERE version_id = :version_id AND document_id = :document_id
+""")
+
 
 class PostgresPublisher:
-    """``PublishPort`` 的 Postgres 实现：索引就绪后把发布指针切到新版本。
+    """``PublishPort`` 的 Postgres 实现：索引就绪后把发布指针切到新版本并置 READY。
 
     写入与切换在同一事务：切换失败则索引一并回滚，旧版本继续服务。
     删除态文档、不存在或不属于该文档的版本一律拒绝发布。
@@ -307,7 +313,12 @@ class PostgresPublisher:
             "document_id": ref.document_id,
             "version_id": ref.version_id,
         }
-        result = await connection_for(tx).execute(_ACTIVATE_VERSION, params)
+        conn = connection_for(tx)
+        result = await conn.execute(_ACTIVATE_VERSION, params)
         if result.scalar_one_or_none() is None:
             raise DomainError("INVALID_STATE", "文档不可发布或目标版本不存在")
+        await conn.execute(
+            _MARK_VERSION_READY,
+            {"version_id": ref.version_id, "document_id": ref.document_id},
+        )
         return Ack()

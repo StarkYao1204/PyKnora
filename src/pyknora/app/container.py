@@ -6,24 +6,37 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+import hashlib
+import uuid
 
+from sqlalchemy import Uuid, column, insert, select, table
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import sessionmaker
 
 from pyknora.app.ingest_runtime import IngestionRuntime
-from pyknora.contracts.identity import AuthzPort
+from pyknora.contracts.enums import GenerationStatus, GrantLevel, ModelType
+from pyknora.contracts.identity import AuthContext, AuthzPort
+from pyknora.contracts.knowledge import SourceLocator, SourceRef
 from pyknora.contracts.models import ModelConfigPort
-from pyknora.contracts.runtime import RunPort
+from pyknora.contracts.retrieval import ConfigFingerprint, Evidence
+from pyknora.contracts.runtime import ExecutionBudget, RunPort
 from pyknora.modules.identity.accounts.service import IdentityService
 from pyknora.modules.identity.adapters.authz import AuthzAdapter
 from pyknora.modules.identity.tenancy.service import TenancyService
+from pyknora.modules.ingestion.models import SourceBlob
 from pyknora.modules.knowledge.content_reader import ContentReaderAdapter
 from pyknora.modules.knowledge.service import DocumentService, KnowledgeService
 from pyknora.modules.knowledge.versioning import KnowledgePublisher, KnowledgeVersionJudge
 from pyknora.modules.models.adapters.model_config import ModelConfigAdapter
 from pyknora.modules.models.config.service import ModelConfigService
+from pyknora.modules.models.providers.chat import ChatProvider
 from pyknora.modules.models.providers.embeddings import EmbeddingProvider
+from pyknora.modules.retrieval.adapters.retrieval import PostgresRecall
+from pyknora.modules.retrieval.fusion import SourceKey
+from pyknora.modules.retrieval.models import IndexGeneration
+from pyknora.modules.retrieval.service import Excerpt, RetrievalService
 from pyknora.modules.runtime.adapters.run import RunAdapter
 from pyknora.modules.runtime.service import RuntimeControlService
 from pyknora.settings import Settings
@@ -52,7 +65,133 @@ class Container:
     version_judge: KnowledgeVersionJudge
     publisher: KnowledgePublisher
     embedding_provider: EmbeddingProvider
+    chat_provider: ChatProvider
     ingestion: IngestionRuntime
+    _retrieval_settings: dict[uuid.UUID, tuple[int, float]] = field(default_factory=dict)
+
+    def get_retrieval_settings(self, workspace_id: uuid.UUID) -> tuple[int, float]:
+        return self._retrieval_settings.get(
+            workspace_id, (self.settings.retrieval_top_k, self.settings.retrieval_min_score)
+        )
+
+    def set_retrieval_settings(
+        self, workspace_id: uuid.UUID, *, top_k: int, min_score: float
+    ) -> None:
+        self._retrieval_settings[workspace_id] = (top_k, min_score)
+
+    async def authorized_search(
+        self,
+        ctx: AuthContext,
+        kb_ids: list[uuid.UUID],
+        query: str,
+        *,
+        top_k: int = 10,
+        min_score: float = 0.0,
+    ) -> list[Evidence]:
+        """跨模块复用的授权混合检索（供 retrieval/api 与 qa/api 共用）。"""
+        scope = await self.authz.require_kbs(ctx, kb_ids, GrantLevel.READ)
+        active_scope = await self.content_reader.active_scope(scope, tx=None)
+        if not active_scope.active_version_ids:
+            return []
+
+        async def embed_query(active, q: str, budget: ExecutionBudget):
+            del budget
+            return await self.embedding_provider.embed_texts(active.scope.context, [q])
+
+        async def active_versions_for(active):
+            docs = table(
+                "documents",
+                column("workspace_id", Uuid),
+                column("kb_id", Uuid),
+                column("document_id", Uuid),
+                column("active_version_id", Uuid),
+                column("deleted_at"),
+            )
+            return select(
+                docs.c.workspace_id,
+                docs.c.kb_id,
+                docs.c.document_id,
+                docs.c.active_version_id.label("version_id"),
+            ).where(
+                docs.c.workspace_id == active.scope.context.workspace_id,
+                docs.c.kb_id.in_(active.scope.kb_ids),
+                docs.c.deleted_at.is_(None),
+                docs.c.active_version_id.is_not(None),
+            )
+
+        async def read_excerpt(active, source: SourceKey) -> Excerpt | None:
+            ref = SourceRef(**source._asdict())
+            try:
+                ex = await self.content_reader.get_excerpt(active.scope.context, ref)
+            except Exception:
+                return None
+            return Excerpt(
+                source=source,
+                text=ex.text,
+                title=ex.title,
+                locator=ex.locator or SourceLocator(kind="SECTION", section_path=[ex.title]),
+            )
+
+        async with self.session_factory() as db:
+            conn = await db.connection()
+            recall = PostgresRecall(conn, active_versions_for, candidate_limit=max(top_k * 2, 20))
+            service = RetrievalService(embed_query, recall, read_excerpt, limit=top_k)
+            budget = ExecutionBudget(
+                deadline_at=datetime.now(UTC) + timedelta(seconds=30),
+                remaining_steps=10,
+                remaining_tokens=4000,
+                remaining_calls=10,
+            )
+            items = await service.hybrid_search(active_scope, query, budget)
+        if min_score > 0.0:
+            items = [item for item in items if item.score >= min_score]
+        return items
+
+    async def ensure_default_generation(self, ctx: AuthContext, kb_id: uuid.UUID) -> uuid.UUID:
+        """若知识库尚无 ACTIVE 索引代次，自动初始化默认 G1 并返回其 ID。"""
+        async with self.session_factory() as db:
+            existing = (
+                await db.execute(
+                    select(IndexGeneration.id).where(
+                        IndexGeneration.workspace_id == ctx.workspace_id,
+                        IndexGeneration.kb_id == kb_id,
+                        IndexGeneration.status == GenerationStatus.ACTIVE,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing is not None:
+                return existing
+
+            embedding_config_id = uuid.uuid5(uuid.NAMESPACE_URL, f"pyknora/default-emb/{kb_id}")
+            try:
+                runtime = await self.model_config.get_runtime(
+                    ctx.workspace_id, ModelType.EMBEDDING, None
+                )
+                embedding_config_id = runtime.model_config_id
+            except Exception:
+                pass
+
+            raw_fp = f"g1:{ctx.workspace_id}:{kb_id}:{embedding_config_id}:800:100:v1"
+            fp = ConfigFingerprint(
+                chunk_size=800,
+                chunk_overlap=100,
+                embedding_config_id=embedding_config_id,
+                preprocessing_version="v1",
+                fingerprint_sha256=hashlib.sha256(raw_fp.encode()).hexdigest(),
+            )
+            gen_id = uuid.uuid4()
+            await db.execute(
+                insert(IndexGeneration).values(
+                    id=gen_id,
+                    workspace_id=ctx.workspace_id,
+                    kb_id=kb_id,
+                    status=GenerationStatus.ACTIVE,
+                    config_fingerprint=fp.model_dump(mode="json"),
+                    fingerprint_sha256=fp.fingerprint_sha256,
+                )
+            )
+            await db.commit()
+            return gen_id
 
 
 def _verify_production_settings(settings: Settings) -> None:
@@ -80,8 +219,18 @@ def build_container(settings: Settings) -> Container:
     )
     master_key = derive_master_key(master_key_raw)
     authz = AuthzAdapter(session_factory)
-    model_config = ModelConfigAdapter(session_factory, master_key)
-    ingestion = IngestionRuntime(session_factory, master_key)
+    model_config = ModelConfigAdapter(session_factory, master_key, settings=settings)
+    ingestion = IngestionRuntime(session_factory, master_key, settings=settings)
+    chat_provider = ChatProvider(
+        model_config.get_runtime, default_temperature=settings.chat_temperature
+    )
+    async def _read_version_text(workspace_id: uuid.UUID, version_id: uuid.UUID) -> str:
+        async with session_factory() as db:
+            blob = await db.get(SourceBlob, version_id)
+            if blob is None or blob.workspace_id != workspace_id:
+                return ""
+            return blob.content.decode("utf-8", errors="replace")
+
     return Container(
         settings=settings,
         engine=engine,
@@ -97,9 +246,10 @@ def build_container(settings: Settings) -> Container:
         runtime_control=RuntimeControlService(session_factory),
         knowledge=KnowledgeService(session_factory, authz),
         documents=DocumentService(session_factory, authz),
-        content_reader=ContentReaderAdapter(session_factory),
+        content_reader=ContentReaderAdapter(session_factory, read_version_text=_read_version_text),
         version_judge=KnowledgeVersionJudge(),
         publisher=KnowledgePublisher(),
         embedding_provider=ingestion._embedding_provider(),
+        chat_provider=chat_provider,
         ingestion=ingestion,
     )

@@ -14,6 +14,7 @@ import uuid
 from typing import Annotated, Protocol
 
 from fastapi import Depends, Request
+from fastapi.security import APIKeyHeader
 
 from pyknora.contracts.enums import Role
 from pyknora.contracts.identity import AuthContext, AuthPrincipal, AuthzPort
@@ -71,10 +72,16 @@ def require_admin(ctx: Annotated[AuthContext, Depends(current_context)]) -> Auth
     return ctx
 
 
-async def require_csrf(request: Request) -> None:
+_csrf_header_scheme = APIKeyHeader(name="X-CSRF-Token", auto_error=False)
+
+
+async def require_csrf(
+    request: Request,
+    csrf_header: Annotated[str | None, Depends(_csrf_header_scheme)] = None,
+) -> None:
     """变更请求校验 X-CSRF-Token 与 CSRF Cookie 一致。"""
     settings = request.app.state.settings
-    header = request.headers.get(settings.csrf_header_name)
+    header = csrf_header or request.headers.get(settings.csrf_header_name)
     cookie = request.cookies.get(settings.csrf_cookie_name)
     if not header or not cookie or not csrf_tokens_equal(cookie, header):
         raise csrf_invalid()

@@ -40,12 +40,25 @@ class LoginRateLimiter:
         cutoff = now - self._window
         bucket.failures = [t for t in bucket.failures if t > cutoff]
 
+    def _prune_expired(self, now: float) -> None:
+        """定期清理过期且未锁定的 IP 桶，防止内存无界增长。"""
+        if len(self._buckets) < 256:
+            return
+        expired = [
+            k
+            for k, b in self._buckets.items()
+            if b.locked_until <= now and (not b.failures or max(b.failures) <= now - self._window)
+        ]
+        for k in expired:
+            self._buckets.pop(k, None)
+
     def check(self, key: str) -> None:
         """冷却期内抛 RATE_LIMITED（429）；否则清理过期计数。登录前调用。"""
+        now = self._clock()
+        self._prune_expired(now)
         bucket = self._buckets.get(key)
         if bucket is None:
             return
-        now = self._clock()
         if bucket.locked_until > now:
             retry_ms = int((bucket.locked_until - now) * 1000)
             raise rate_limited(retry_ms)

@@ -12,17 +12,16 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile, status
 from pydantic import BaseModel, ConfigDict
 
-from pyknora.contracts.enums import GrantLevel, JobType, VersionStatus, VersionVerdict
+from pyknora.contracts.enums import GrantLevel, JobStatus, JobType, VersionStatus, VersionVerdict
 from pyknora.contracts.errors import DomainError
 from pyknora.contracts.identity import AuthContext, AuthzPort
 from pyknora.contracts.knowledge import JobPayloadV1
-from pyknora.modules.ingestion.models import IngestJob, JobAttempt, SourceBlob
+from pyknora.modules.ingestion.models import IngestJob, SourceBlob
 from pyknora.shared.web.dependencies import current_context, get_authz, require_csrf
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["ingestion"])
@@ -90,18 +89,27 @@ async def upload_and_ingest_document(
         )
         document_id = doc.document_id
         version_no = 1
+        existing_versions = []
     else:
         document_id = decision.document_id
         existing_versions = await container.documents.list_versions(ctx, document_id)
         version_no = (max((v.version_no for v in existing_versions), default=0)) + 1
 
-    version = await container.documents.register_version(
-        ctx,
-        document_id=document_id,
-        version_no=version_no,
-        content_sha256=content_sha256,
-        status=VersionStatus.QUEUED,
-    )
+    # 若之前同哈希版本登记过但未发布生效，直接复用该版本恢复入库，避免卡死。
+    reused = next((v for v in existing_versions if v.content_sha256 == content_sha256), None)
+    if reused is not None:
+        version = reused
+    else:
+        version = await container.documents.register_version(
+            ctx,
+            document_id=document_id,
+            version_no=version_no,
+            content_sha256=content_sha256,
+            status=VersionStatus.QUEUED,
+        )
+
+    # 确保知识库已有生效索引代次（无则自动初始化默认 G1）。
+    await container.ensure_default_generation(ctx, kb_id)
 
     job_id = uuid.uuid4()
     payload = JobPayloadV1(
@@ -111,44 +119,36 @@ async def upload_and_ingest_document(
         kb_id=kb_id,
         document_id=document_id,
         version_id=version.version_id,
+        target_id=version.version_id,
         expected_attempt_no=1,
         request_id=ctx.request_id,
         actor_type=ctx.actor_type,
         actor_id=ctx.actor_id,
-        enqueued_at=datetime.now(UTC),
     )
 
     async with container.session_factory() as db:
-        db.add(
-            SourceBlob(
-                version_id=version.version_id,
-                workspace_id=ctx.workspace_id,
-                kb_id=kb_id,
-                document_id=document_id,
-                content=raw,
-                content_sha256=content_sha256,
+        if await db.get(SourceBlob, version.version_id) is None:
+            db.add(
+                SourceBlob(
+                    version_id=version.version_id,
+                    workspace_id=ctx.workspace_id,
+                    kb_id=kb_id,
+                    document_id=document_id,
+                    content=raw,
+                    content_sha256=content_sha256,
+                )
             )
-        )
         db.add(
             IngestJob(
                 job_id=job_id,
                 workspace_id=ctx.workspace_id,
                 kb_id=kb_id,
                 job_type=JobType.INGEST_FILE.value,
-                status="PENDING",
+                status=JobStatus.QUEUED.value,
                 expected_attempt_no=1,
-                idempotency_key=f"upload:{ctx.workspace_id}:{version.version_id}:1",
+                idempotency_key=f"upload:{ctx.workspace_id}:{version.version_id}:{job_id}",
                 payload=payload.model_dump(mode="json"),
                 target_id=version.version_id,
-            )
-        )
-        db.add(
-            JobAttempt(
-                attempt_id=uuid.uuid4(),
-                job_id=job_id,
-                workspace_id=ctx.workspace_id,
-                attempt_no=1,
-                status="PENDING",
             )
         )
         await db.commit()

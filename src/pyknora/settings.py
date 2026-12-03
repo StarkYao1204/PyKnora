@@ -36,6 +36,29 @@ class Settings(BaseSettings):
     chat_timeout_ms: int = 60_000
     embedding_timeout_ms: int = 30_000
     rerank_timeout_ms: int = 30_000
+
+    # 环境变量注入的默认模型配置（开箱即用；未配置时可由管理员在前端手动配置）
+    chat_provider: str = ""
+    chat_base_url: str = ""
+    chat_api_key: str = ""
+    chat_model: str = ""
+    chat_temperature: float = 0.2
+
+    embedding_provider: str = ""
+    embedding_base_url: str = ""
+    embedding_api_key: str = ""
+    embedding_model: str = ""
+    embedding_dimension: int = 768
+
+    rerank_provider: str = ""
+    rerank_base_url: str = ""
+    rerank_api_key: str = ""
+    rerank_model: str = ""
+
+    # 检索默认参数（管理员可按工作区覆盖）
+    retrieval_top_k: int = 10
+    retrieval_min_score: float = 0.0
+
     run_max_steps: int = 8
     run_max_seconds: int = 120
 

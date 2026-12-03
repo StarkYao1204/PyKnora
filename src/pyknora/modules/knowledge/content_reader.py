@@ -7,6 +7,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+import uuid
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
@@ -26,8 +29,14 @@ from pyknora.shared.web.errors import forbidden, not_found
 class ContentReaderAdapter(ContentReader):
     """基于 documents / document_versions 表的 ContentReader 实现。"""
 
-    def __init__(self, session_factory: sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        session_factory: sessionmaker[AsyncSession],
+        *,
+        read_version_text: Callable[[uuid.UUID, uuid.UUID], Awaitable[str]] | None = None,
+    ) -> None:
         self._session_factory = session_factory
+        self._read_version_text = read_version_text
 
     async def active_scope(self, scope: AuthorizedScope, tx: object | None = None) -> ActiveScope:
         """根据授权范围 + 生效版本指针，返回可检索的生效版本集合。"""
@@ -56,12 +65,13 @@ class ContentReaderAdapter(ContentReader):
             # 版本有效性：仅当其为文档当前生效版本才允许返回原文
             if doc.active_version_id != version.version_id:
                 raise not_found("版本已失效。")
-            # 原文正文依赖 A 侧解析产物（本阶段无正文存储），text 暂返回占位，
-            # 待接入 A 的切片存储端口后补齐正文与 SourceLocator 锚点。
+            text_content = ""
+            if self._read_version_text is not None:
+                text_content = await self._read_version_text(ctx.workspace_id, version.version_id)
             excerpt = SourceExcerpt(
                 ref=source_ref,
                 title=doc.title,
                 locator=SourceLocator(kind="SECTION", section_path=[doc.title]),
-                text="",
+                text=text_content,
             )
         return excerpt

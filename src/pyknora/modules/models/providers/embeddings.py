@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from hashlib import shake_256
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import UUID
+
+import httpx
 
 from pyknora.contracts.models import EmbeddingBatch, EmbeddingMigrationPlan
 
@@ -46,18 +48,59 @@ class EmbeddingProvider:
             raise ValueError("Embedding 配置与当前工作区或模型用途不一致")
         if migration_plan is not None and runtime.model_config_id != migration_plan.to_config_id:
             raise ValueError("Embedding 配置与迁移计划目标不一致")
-        if runtime.provider.casefold() != "mock":
-            raise ValueError("当前适配器需要使用 Mock Embedding 配置")
+        provider = runtime.provider.casefold()
+        if provider == "mock":
+            dimension = runtime.embedding_dimension
+            if dimension is None or dimension <= 0:
+                raise ValueError("Embedding 配置缺少有效的探测维度")
+            return EmbeddingBatch(
+                model_config_id=runtime.model_config_id,
+                dimension=dimension,
+                vectors=[_mock_vector(runtime.model_config_id, text, dimension) for text in texts],
+            )
 
-        dimension = runtime.embedding_dimension
-        if dimension is None or dimension <= 0:
-            raise ValueError("Embedding 配置缺少有效的探测维度")
+        if provider in {"openai_compatible", "openai"}:
+            return await _embed_openai_compatible(runtime, texts)
 
-        return EmbeddingBatch(
-            model_config_id=runtime.model_config_id,
-            dimension=dimension,
-            vectors=[_mock_vector(runtime.model_config_id, text, dimension) for text in texts],
+        raise ValueError(f"当前适配器不支持 Embedding provider: {runtime.provider}")
+
+
+async def _embed_openai_compatible(runtime: Any, texts: Sequence[str]) -> EmbeddingBatch:
+    """调用任意 OpenAI 兼容的 /embeddings 接口（支持 .env 或 DB 配置）。"""
+    endpoint = str(getattr(runtime, "endpoint", "") or "").rstrip("/")
+    if not endpoint or endpoint.startswith("env://"):
+        raise ValueError("openai_compatible Embedding 必须配置有效的 EMBEDDING_BASE_URL / endpoint")
+    url = endpoint if endpoint.endswith("/embeddings") else f"{endpoint}/embeddings"
+    api_key_obj = getattr(runtime, "api_key", None)
+    api_key = (
+        api_key_obj.get_secret_value()
+        if hasattr(api_key_obj, "get_secret_value")
+        else str(api_key_obj or "")
+    )
+    timeout_s = max(1.0, float(getattr(runtime, "timeout_ms", 30_000)) / 1000.0)
+    headers = {"Content-Type": "application/json"}
+    if api_key and api_key != "env-placeholder":
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    async with httpx.AsyncClient(timeout=timeout_s) as client:
+        resp = await client.post(
+            url,
+            json={"model": getattr(runtime, "model_name", ""), "input": list(texts)},
+            headers=headers,
         )
+        resp.raise_for_status()
+        payload = resp.json()
+
+    items = sorted(payload["data"], key=lambda item: item.get("index", 0))
+    vectors = [[float(v) for v in item["embedding"]] for item in items]
+    if not vectors:
+        raise ValueError("Embedding 接口返回空向量列表")
+    dimension = len(vectors[0])
+    return EmbeddingBatch(
+        model_config_id=runtime.model_config_id,
+        dimension=dimension,
+        vectors=vectors,
+    )
 
 
 def _mock_vector(config_id: UUID, text: str, dimension: int) -> list[float]:

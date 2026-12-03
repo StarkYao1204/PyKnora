@@ -37,6 +37,7 @@ from pyknora.modules.models.adapters.model_config import ModelConfigAdapter
 from pyknora.modules.models.providers.embeddings import EmbeddingProvider
 from pyknora.modules.retrieval.adapters.index_write import PostgresIndexWriter
 from pyknora.modules.retrieval.keyword import tokenize_keywords
+from pyknora.settings import Settings
 from pyknora.shared.db.engine import session_scope
 from pyknora.worker.app import collect_handlers
 
@@ -57,13 +58,14 @@ class IngestionRuntime:
         session_factory: sessionmaker,
         master_key: bytes,
         *,
+        settings: Settings | None = None,
         tokenize: Any = None,
         policy: ChunkPolicy | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._tokenize = tokenize or tokenize_keywords
         self._policy = policy or DEFAULT_POLICY
-        self._model_config = ModelConfigAdapter(session_factory, master_key)
+        self._model_config = ModelConfigAdapter(session_factory, master_key, settings=settings)
 
     def _embedding_provider(self) -> EmbeddingProvider:
         """真实 provider 读库里的生效 Mock 配置；装配层负责把字符串型号转成枚举。"""

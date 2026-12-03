@@ -98,7 +98,11 @@ async def upload_and_ingest_document(
             ctx, kb_id, filename, content_sha256, db
         )
 
-    if decision.verdict == VersionVerdict.UNCHANGED and decision.document_id and decision.version_id:
+    if (
+        decision.verdict == VersionVerdict.UNCHANGED
+        and decision.document_id
+        and decision.version_id
+    ):
         # 幂等命中：内容与生效版本一致，不建 job、不投递（组长裁决的语义）。
         return UploadAcceptedResponse(
             job_id=None,

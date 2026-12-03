@@ -78,7 +78,9 @@ def test_build_locator_prefers_pdf_page_then_lines() -> None:
     assert pdf_locator.page_no == 1
 
     plain = ParsedContent(text="一\n二", source_type=SourceType.FILE, line_count=2)
-    line_locator = build_locator(plain, TextChunk(chunk_no=0, text="一", line_start=1, line_end=1), 0)
+    line_locator = build_locator(
+        plain, TextChunk(chunk_no=0, text="一", line_start=1, line_end=1), 0
+    )
     assert line_locator.kind == "TEXT_LINES"
     assert (line_locator.line_start, line_locator.line_end) == (1, 1)
 
@@ -107,9 +109,7 @@ async def test_save_then_read_roundtrip_and_idempotent() -> None:
         assert records[1].locator.page_no == 2
 
         async with factory() as db:
-            count = (
-                await db.execute(select(func.count()).select_from(DocumentChunk))
-            ).scalar_one()
+            count = (await db.execute(select(func.count()).select_from(DocumentChunk))).scalar_one()
         assert count == 2
 
         # 重跑同一版本：先删后插，行数保持不变。

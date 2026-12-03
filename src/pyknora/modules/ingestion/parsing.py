@@ -110,8 +110,7 @@ def _parse_pdf(raw: bytes) -> tuple[str, list[ParsedPage]]:
                 text = document[index].get_textpage().get_text_bounded().strip()
             except Exception as exc:  # noqa: BLE001
                 raise ParseError(
-                    f"解析 PDF 失败：第 {index + 1} 页文字层提取出错"
-                    f"（{type(exc).__name__}：{exc}）"
+                    f"解析 PDF 失败：第 {index + 1} 页文字层提取出错（{type(exc).__name__}：{exc}）"
                 ) from exc
             if not text:
                 # 空白页（多为扫描页）跳过但不报错：20 页里只有 1 页扫描时，

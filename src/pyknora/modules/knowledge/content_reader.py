@@ -36,9 +36,7 @@ class ContentReaderAdapter(ContentReader):
         read_version_text: Callable[[uuid.UUID, uuid.UUID], Awaitable[str]] | None = None,
         # 按 (workspace_id, chunk_id) 取精确切片正文与 locator，由装配层注入。
         # 为 None 时保持原行为（返回整篇全文），确保接线前 master 不会变红。
-        read_chunk: Callable[
-            [uuid.UUID, uuid.UUID], Awaitable[tuple[str, SourceLocator] | None]
-        ]
+        read_chunk: Callable[[uuid.UUID, uuid.UUID], Awaitable[tuple[str, SourceLocator] | None]]
         | None = None,
     ) -> None:
         self._session_factory = session_factory

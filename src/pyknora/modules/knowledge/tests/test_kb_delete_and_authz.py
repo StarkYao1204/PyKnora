@@ -44,7 +44,9 @@ async def test_delete_non_empty_kb_requires_confirm_and_cascades_docs(
     doc_svc = DocumentService(session_factory, authz)
 
     kb = await kb_svc.create_knowledge_base(admin, name="非空知识库")
-    doc = await doc_svc.create_document(admin, kb_id=kb.kb_id, title="制度.md", source_type="upload")
+    doc = await doc_svc.create_document(
+        admin, kb_id=kb.kb_id, title="制度.md", source_type="upload"
+    )
 
     # 未传 confirm=True 必须触发二次确认拦截
     with pytest.raises(DomainError) as exc:
@@ -87,7 +89,9 @@ async def test_contributor_without_manage_cannot_delete_kb_and_reader_cannot_wri
 
     # reader 仅有 READ，创建文档需 WRITE → 403
     with pytest.raises(DomainError) as exc2:
-        await doc_svc.create_document(reader, kb_id=kb.kb_id, title="非法写入.md", source_type="upload")
+        await doc_svc.create_document(
+            reader, kb_id=kb.kb_id, title="非法写入.md", source_type="upload"
+        )
     assert exc2.value.code == "FORBIDDEN"
 
     # reader 读取文档列表放行

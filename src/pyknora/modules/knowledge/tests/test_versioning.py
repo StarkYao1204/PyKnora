@@ -31,14 +31,25 @@ async def test_version_judge_and_publisher_lifecycle(session_factory, doc_servic
     assert d1.document_id is None
 
     # 创建文档与 v1，并发布激活 v1
-    doc = await doc_service.create_document(ctx, kb_id=kb_id, title="travel_policy.md", source_type="upload")
+    doc = await doc_service.create_document(
+        ctx, kb_id=kb_id, title="travel_policy.md", source_type="upload"
+    )
     v1 = await doc_service.register_version(
-        ctx, document_id=doc.document_id, version_no=1, content_sha256=_HASH_V1, status=VersionStatus.QUEUED
+        ctx,
+        document_id=doc.document_id,
+        version_no=1,
+        content_sha256=_HASH_V1,
+        status=VersionStatus.QUEUED,
     )
     async with session_factory() as db:
         ack = await publisher.activate_version(
             ctx,
-            VersionRef(workspace_id=ws_id, kb_id=kb_id, document_id=doc.document_id, version_id=v1.version_id),
+            VersionRef(
+                workspace_id=ws_id,
+                kb_id=kb_id,
+                document_id=doc.document_id,
+                version_id=v1.version_id,
+            ),
             db,
         )
         await db.commit()
@@ -60,12 +71,21 @@ async def test_version_judge_and_publisher_lifecycle(session_factory, doc_servic
 
     # 登记 v2 并发布切换，active_version_id 切换至 v2
     v2 = await doc_service.register_version(
-        ctx, document_id=doc.document_id, version_no=2, content_sha256=_HASH_V2, status=VersionStatus.QUEUED
+        ctx,
+        document_id=doc.document_id,
+        version_no=2,
+        content_sha256=_HASH_V2,
+        status=VersionStatus.QUEUED,
     )
     async with session_factory() as db:
         await publisher.activate_version(
             ctx,
-            VersionRef(workspace_id=ws_id, kb_id=kb_id, document_id=doc.document_id, version_id=v2.version_id),
+            VersionRef(
+                workspace_id=ws_id,
+                kb_id=kb_id,
+                document_id=doc.document_id,
+                version_id=v2.version_id,
+            ),
             db,
         )
         await db.commit()

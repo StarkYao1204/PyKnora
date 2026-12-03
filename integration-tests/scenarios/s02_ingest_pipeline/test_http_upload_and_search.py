@@ -103,7 +103,9 @@ async def test_http_e2e_upload_idempotent_search_and_excerpt() -> None:
                 )
 
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
                 # 2. 获取 CSRF + 登录
                 r_csrf = await client.get("/api/v1/auth/csrf")
                 assert r_csrf.status_code == 200

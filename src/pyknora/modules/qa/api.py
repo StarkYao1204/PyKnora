@@ -69,13 +69,8 @@ async def ask_knowledge_base(
             citations=[],
         )
 
-    context_blocks = [
-        f"[{item.rank}] 标题：{item.title}\n内容：{item.text}" for item in evidence
-    ]
-    user_prompt = (
-        f"用户问题：{body.query}\n\n"
-        f"授权参考证据：\n" + "\n\n".join(context_blocks)
-    )
+    context_blocks = [f"[{item.rank}] 标题：{item.title}\n内容：{item.text}" for item in evidence]
+    user_prompt = f"用户问题：{body.query}\n\n授权参考证据：\n" + "\n\n".join(context_blocks)
     answer, model_name = await container.chat_provider.generate_answer(
         ctx, system_prompt=_SYSTEM_PROMPT, user_prompt=user_prompt
     )

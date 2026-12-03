@@ -7,22 +7,18 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from dataclasses import asdict
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Uuid, column, select, table
+from sqlalchemy import select
 
 from pyknora.contracts.enums import GrantLevel
 from pyknora.contracts.identity import AuthContext, AuthzPort
-from pyknora.contracts.knowledge import SourceExcerpt, SourceLocator, SourceRef
+from pyknora.contracts.knowledge import SourceExcerpt, SourceRef
 from pyknora.contracts.retrieval import Evidence
-from pyknora.contracts.runtime import ExecutionBudget
-from pyknora.modules.retrieval.adapters.retrieval import PostgresRecall
-from pyknora.modules.retrieval.fusion import SourceKey
 from pyknora.modules.retrieval.models import IndexGeneration
-from pyknora.modules.retrieval.service import Excerpt, RetrievalService
 from pyknora.shared.web.dependencies import current_context, get_authz, require_admin, require_csrf
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/retrieval", tags=["retrieval"])
@@ -33,7 +29,20 @@ class SearchRequest(BaseModel):
 
     query: str = Field(min_length=1, max_length=2000)
     kb_ids: list[uuid.UUID] = Field(min_length=1)
-    top_k: int = Field(default=10, ge=1, le=50)
+    top_k: int | None = Field(default=None, ge=1, le=50)
+
+
+class RetrievalTraceView(BaseModel):
+    """本次检索走了哪条路径、有没有降级，供前端与评测观察。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: str
+    degraded_reason: str | None = None
+    rrf_candidates: int = Field(ge=0)
+    rerank_candidates: int = Field(ge=0)
+    evidence_count: int = Field(ge=0)
+    elapsed_ms: float = Field(ge=0)
 
 
 class SearchResponse(BaseModel):
@@ -42,6 +51,7 @@ class SearchResponse(BaseModel):
     query: str
     total: int
     items: list[Evidence]
+    retrieval: RetrievalTraceView
 
 
 @router.post("/search", response_model=SearchResponse)
@@ -52,65 +62,22 @@ async def authorized_search(
     authz: Annotated[AuthzPort, Depends(get_authz)],
 ) -> SearchResponse:
     """权限前置过滤的授权混合检索（FR-S1-05）。"""
-    scope = await authz.require_kbs(ctx, body.kb_ids, GrantLevel.READ)
+    await authz.require_kbs(ctx, body.kb_ids, GrantLevel.READ)
     container = request.app.state.container
-    active_scope = await container.content_reader.active_scope(scope, tx=None)
-    if not active_scope.active_version_ids:
-        return SearchResponse(query=body.query, total=0, items=[])
-
-    async def embed_query(active, query: str, budget: ExecutionBudget):
-        del budget
-        return await container.embedding_provider.embed_texts(
-            active.scope.context, [query]
-        )
-
-    async def active_versions_for(active):
-        docs = table(
-            "documents",
-            column("workspace_id", Uuid),
-            column("kb_id", Uuid),
-            column("document_id", Uuid),
-            column("active_version_id", Uuid),
-            column("deleted_at"),
-        )
-        return select(
-            docs.c.workspace_id,
-            docs.c.kb_id,
-            docs.c.document_id,
-            docs.c.active_version_id.label("version_id"),
-        ).where(
-            docs.c.workspace_id == active.scope.context.workspace_id,
-            docs.c.kb_id.in_(active.scope.kb_ids),
-            docs.c.deleted_at.is_(None),
-            docs.c.active_version_id.is_not(None),
-        )
-
-    async def read_excerpt(active, source: SourceKey) -> Excerpt | None:
-        ref = SourceRef(**source._asdict())
-        try:
-            ex = await container.content_reader.get_excerpt(active.scope.context, ref)
-        except Exception:
-            return None
-        return Excerpt(
-            source=source,
-            text=ex.text,
-            title=ex.title,
-            locator=ex.locator or SourceLocator(kind="SECTION", section_path=[ex.title]),
-        )
-
-    async with container.session_factory() as db:
-        conn = await db.connection()
-        recall = PostgresRecall(conn, active_versions_for, candidate_limit=max(body.top_k * 2, 20))
-        service = RetrievalService(embed_query, recall, read_excerpt, limit=body.top_k)
-        budget = ExecutionBudget(
-            deadline_at=datetime.now(UTC) + timedelta(seconds=30),
-            remaining_steps=10,
-            remaining_tokens=4000,
-            remaining_calls=10,
-        )
-        items = await service.hybrid_search(active_scope, body.query, budget)
-
-    return SearchResponse(query=body.query, total=len(items), items=items)
+    default_top_k, min_score = container.get_retrieval_settings(ctx.workspace_id)
+    outcome = await container.authorized_search_with_trace(
+        ctx,
+        body.kb_ids,
+        body.query,
+        top_k=body.top_k or default_top_k,
+        min_score=min_score,
+    )
+    return SearchResponse(
+        query=body.query,
+        total=len(outcome.evidence),
+        items=outcome.evidence,
+        retrieval=RetrievalTraceView(**asdict(outcome.trace)),
+    )
 
 
 @router.post("/excerpts", response_model=SourceExcerpt)

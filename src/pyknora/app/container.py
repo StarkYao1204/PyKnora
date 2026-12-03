@@ -6,10 +6,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
 import hashlib
 import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import Uuid, column, insert, select, table
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -33,10 +33,16 @@ from pyknora.modules.models.adapters.model_config import ModelConfigAdapter
 from pyknora.modules.models.config.service import ModelConfigService
 from pyknora.modules.models.providers.chat import ChatProvider
 from pyknora.modules.models.providers.embeddings import EmbeddingProvider
+from pyknora.modules.models.providers.rerank import RerankProvider
 from pyknora.modules.retrieval.adapters.retrieval import PostgresRecall
 from pyknora.modules.retrieval.fusion import SourceKey
 from pyknora.modules.retrieval.models import IndexGeneration
-from pyknora.modules.retrieval.service import Excerpt, RetrievalService
+from pyknora.modules.retrieval.service import (
+    Excerpt,
+    RetrievalOutcome,
+    RetrievalService,
+    RetrievalTrace,
+)
 from pyknora.modules.runtime.adapters.run import RunAdapter
 from pyknora.modules.runtime.service import RuntimeControlService
 from pyknora.settings import Settings
@@ -66,6 +72,7 @@ class Container:
     publisher: KnowledgePublisher
     embedding_provider: EmbeddingProvider
     chat_provider: ChatProvider
+    rerank_provider: RerankProvider
     ingestion: IngestionRuntime
     _retrieval_settings: dict[uuid.UUID, tuple[int, float]] = field(default_factory=dict)
 
@@ -86,13 +93,39 @@ class Container:
         query: str,
         *,
         top_k: int = 10,
-        min_score: float = 0.0,
+        min_score: float | None = None,
     ) -> list[Evidence]:
-        """跨模块复用的授权混合检索（供 retrieval/api 与 qa/api 共用）。"""
+        """跨模块复用的授权混合检索（供 qa/api 使用），只返回证据。"""
+        outcome = await self.authorized_search_with_trace(
+            ctx, kb_ids, query, top_k=top_k, min_score=min_score
+        )
+        return outcome.evidence
+
+    async def authorized_search_with_trace(
+        self,
+        ctx: AuthContext,
+        kb_ids: list[uuid.UUID],
+        query: str,
+        *,
+        top_k: int = 10,
+        min_score: float | None = None,
+    ) -> RetrievalOutcome:
+        """授权混合检索的完整结果，附带融合与精排的诊断信息。"""
         scope = await self.authz.require_kbs(ctx, kb_ids, GrantLevel.READ)
         active_scope = await self.content_reader.active_scope(scope, tx=None)
+        settings = self.settings
         if not active_scope.active_version_ids:
-            return []
+            return RetrievalOutcome(
+                evidence=[],
+                trace=RetrievalTrace(
+                    mode="RRF_ONLY",
+                    degraded_reason="NO_SCOPE",
+                    rrf_candidates=0,
+                    rerank_candidates=0,
+                    evidence_count=0,
+                    elapsed_ms=0.0,
+                ),
+            )
 
         async def embed_query(active, q: str, budget: ExecutionBudget):
             del budget
@@ -134,18 +167,36 @@ class Container:
 
         async with self.session_factory() as db:
             conn = await db.connection()
-            recall = PostgresRecall(conn, active_versions_for, candidate_limit=max(top_k * 2, 20))
-            service = RetrievalService(embed_query, recall, read_excerpt, limit=top_k)
+            recall = PostgresRecall(
+                conn,
+                active_versions_for,
+                candidate_limit=max(top_k * 2, settings.retrieval_candidate_pool),
+            )
+            service = RetrievalService(
+                embed_query,
+                recall,
+                read_excerpt,
+                limit=top_k,
+                rerank=self.rerank_provider,
+                rrf_k=settings.retrieval_rrf_k,
+                candidate_pool=settings.retrieval_candidate_pool,
+                rerank_top_n=settings.retrieval_rerank_top_n,
+                # 检索预算与 HTTP 客户端超时取小者，避免「配了 30 秒实际只有 3 秒」的错觉
+                rerank_timeout_s=min(
+                    settings.retrieval_rerank_timeout_ms, settings.rerank_timeout_ms
+                )
+                / 1000.0,
+                min_score=settings.retrieval_min_score if min_score is None else min_score,
+                rrf_min_score=settings.retrieval_rrf_min_score,
+                rerank_relative_floor=settings.retrieval_rerank_relative_floor,
+            )
             budget = ExecutionBudget(
                 deadline_at=datetime.now(UTC) + timedelta(seconds=30),
                 remaining_steps=10,
                 remaining_tokens=4000,
                 remaining_calls=10,
             )
-            items = await service.hybrid_search(active_scope, query, budget)
-        if min_score > 0.0:
-            items = [item for item in items if item.score >= min_score]
-        return items
+            return await service.search(active_scope, query, budget)
 
     async def ensure_default_generation(self, ctx: AuthContext, kb_id: uuid.UUID) -> uuid.UUID:
         """若知识库尚无 ACTIVE 索引代次，自动初始化默认 G1 并返回其 ID。"""
@@ -251,5 +302,6 @@ def build_container(settings: Settings) -> Container:
         publisher=KnowledgePublisher(),
         embedding_provider=ingestion._embedding_provider(),
         chat_provider=chat_provider,
+        rerank_provider=RerankProvider(model_config.get_runtime),
         ingestion=ingestion,
     )

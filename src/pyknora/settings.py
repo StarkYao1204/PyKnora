@@ -54,10 +54,25 @@ class Settings(BaseSettings):
     rerank_base_url: str = ""
     rerank_api_key: str = ""
     rerank_model: str = ""
+    # 百炼/DashScope 通用凭据：RERANK_API_KEY 为空时回退使用
+    dashscope_api_key: str = ""
 
     # 检索默认参数（管理员可按工作区覆盖）
     retrieval_top_k: int = 10
+    # 精排模式下的证据阈值，量纲 0~1；0 表示不过滤
     retrieval_min_score: float = 0.0
+    # 降级模式下的证据阈值，量纲为 RRF 的 1/(k+rank)；0 表示不过滤
+    retrieval_rrf_min_score: float = 0.0
+
+    # 混合检索：融合与精排
+    retrieval_rrf_k: int = 60
+    retrieval_candidate_pool: int = 30
+    retrieval_rerank_top_n: int = 20
+    # 检索链路给精排的总预算；与 RERANK_TIMEOUT_MS（HTTP 客户端超时）独立，实际取两者较小值
+    retrieval_rerank_timeout_ms: int = 3_000
+    # 精排分数的相对下限：以本次 top1 为基准的比例，0 表示不启用。
+    # 官方说明精排分数不可跨请求比较，绝对阈值只适合分数分布稳定的模型。
+    retrieval_rerank_relative_floor: float = 0.0
 
     run_max_steps: int = 8
     run_max_seconds: int = 120

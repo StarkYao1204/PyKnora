@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import asdict
+from functools import partial
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
@@ -17,11 +18,31 @@ from sqlalchemy import select
 from pyknora.contracts.enums import GrantLevel
 from pyknora.contracts.identity import AuthContext, AuthzPort
 from pyknora.contracts.knowledge import SourceExcerpt, SourceRef
-from pyknora.contracts.retrieval import Evidence
+from pyknora.contracts.retrieval import (
+    ConfigFingerprint,
+    Evidence,
+    GenerationView,
+    ValidationReport,
+)
+from pyknora.modules.retrieval.generation_activation import GenerationActivationService
+from pyknora.modules.retrieval.generation_build import GenerationBuildService
+from pyknora.modules.retrieval.generation_snapshot import snapshot_from_active
+from pyknora.modules.retrieval.generation_validation import GenerationValidationService
 from pyknora.modules.retrieval.models import IndexGeneration
+from pyknora.modules.retrieval.settings_service import RetrievalSettingsService
 from pyknora.shared.web.dependencies import current_context, get_authz, require_admin, require_csrf
+from pyknora.shared.web.errors import invalid_state, not_found
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/retrieval", tags=["retrieval"])
+
+
+def _settings_service(request: Request) -> RetrievalSettingsService:
+    settings = request.app.state.settings
+    return RetrievalSettingsService(
+        request.app.state.container.session_factory,
+        default_top_k=settings.retrieval_top_k,
+        default_min_score=settings.retrieval_min_score,
+    )
 
 
 class SearchRequest(BaseModel):
@@ -64,7 +85,7 @@ async def authorized_search(
     """权限前置过滤的授权混合检索（FR-S1-05）。"""
     await authz.require_kbs(ctx, body.kb_ids, GrantLevel.READ)
     container = request.app.state.container
-    default_top_k, min_score = container.get_retrieval_settings(ctx.workspace_id)
+    default_top_k, min_score = await _settings_service(request).get(ctx.workspace_id)
     outcome = await container.authorized_search_with_trace(
         ctx,
         body.kb_ids,
@@ -178,7 +199,7 @@ async def get_retrieval_settings(
     ctx: Annotated[AuthContext, Depends(current_context)],
 ) -> RetrievalSettingsView:
     """获取当前工作区检索参数（top_k 与召回分数阈值 min_score）。"""
-    top_k, min_score = request.app.state.container.get_retrieval_settings(ctx.workspace_id)
+    top_k, min_score = await _settings_service(request).get(ctx.workspace_id)
     return RetrievalSettingsView(top_k=top_k, min_score=min_score)
 
 
@@ -193,7 +214,155 @@ async def update_retrieval_settings(
     ctx: Annotated[AuthContext, Depends(require_admin)],
 ) -> RetrievalSettingsView:
     """管理员配置当前工作区的检索 top_k 与召回阈值 min_score。"""
-    request.app.state.container.set_retrieval_settings(
+    top_k, min_score = await _settings_service(request).set(
         ctx.workspace_id, top_k=body.top_k, min_score=body.min_score
     )
-    return body
+    return RetrievalSettingsView(top_k=top_k, min_score=min_score)
+
+
+class _BuildOnlyWriter:
+    """build 路由只创建候选代次；批量向量写入仍由入库流水线负责。"""
+
+    async def upsert_pending(self, *args, **kwargs) -> int:
+        raise invalid_state("索引批次写入请走入库流水线，运维 build 路由只触发代次构建。")
+
+    async def delete_version(self, *args, **kwargs) -> int:
+        raise invalid_state("索引清理请走入库流水线。")
+
+
+async def _generation_kb(
+    container: object, workspace_id: uuid.UUID, generation_id: uuid.UUID
+) -> uuid.UUID:
+    async with container.session_factory() as db:
+        kb_id = (
+            await db.execute(
+                select(IndexGeneration.kb_id).where(
+                    IndexGeneration.workspace_id == workspace_id,
+                    IndexGeneration.id == generation_id,
+                )
+            )
+        ).scalar_one_or_none()
+    if kb_id is None:
+        raise not_found("索引代次不存在。")
+    return kb_id
+
+
+@router.post(
+    "/knowledge-bases/{kb_id}/generations/build",
+    response_model=GenerationView,
+    dependencies=[Depends(require_csrf)],
+)
+async def build_generation(
+    kb_id: uuid.UUID,
+    fingerprint: ConfigFingerprint,
+    request: Request,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+    authz: Annotated[AuthzPort, Depends(get_authz)],
+) -> GenerationView:
+    """触发 G2 离线构建：创建 BUILDING 候选代次，当前 ACTIVE 代次继续对外服务。"""
+    container = request.app.state.container
+    async with container.session_factory() as db:
+        connection = await db.connection()
+        service = GenerationBuildService(lambda _: connection, authz, _BuildOnlyWriter())
+        view = await service.start_build(ctx, kb_id, fingerprint, connection)
+        await db.commit()
+    return view
+
+
+@router.post(
+    "/generations/{generation_id}/validate",
+    response_model=ValidationReport,
+    dependencies=[Depends(require_csrf)],
+)
+async def validate_generation(
+    generation_id: uuid.UUID,
+    request: Request,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+    authz: Annotated[AuthzPort, Depends(get_authz)],
+) -> ValidationReport:
+    """四维校验候选代次：数量、隔离、引用完整性与双路样本检索。"""
+    container = request.app.state.container
+    async with container.session_factory() as db:
+        connection = await db.connection()
+        service = GenerationValidationService(
+            lambda _: connection,
+            authz,
+            container.content_reader,
+            partial(snapshot_from_active, connection),
+        )
+        report = await service.validate(ctx, generation_id, connection)
+        await db.commit()
+    return report
+
+
+@router.post(
+    "/generations/{generation_id}/activate",
+    response_model=GenerationView,
+    dependencies=[Depends(require_csrf)],
+)
+async def activate_generation(
+    generation_id: uuid.UUID,
+    request: Request,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+    authz: Annotated[AuthzPort, Depends(get_authz)],
+) -> GenerationView:
+    """校验通过后原子切换 ACTIVE 代次，并写入迁移审计记录。"""
+    container = request.app.state.container
+    kb_id = await _generation_kb(container, ctx.workspace_id, generation_id)
+    async with container.session_factory() as db:
+        connection = await db.connection()
+        validation = GenerationValidationService(
+            lambda _: connection,
+            authz,
+            container.content_reader,
+            partial(snapshot_from_active, connection),
+        )
+        service = GenerationActivationService(
+            lambda _: connection,
+            authz,
+            validation,
+            container.content_reader.active_scope,
+        )
+        view = await service.activate(ctx, kb_id, generation_id, connection)
+        await db.commit()
+    return view
+
+
+class RollbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=1, max_length=500)
+
+
+@router.post(
+    "/generations/{generation_id}/rollback",
+    response_model=GenerationView,
+    dependencies=[Depends(require_csrf)],
+)
+async def rollback_generation(
+    generation_id: uuid.UUID,
+    body: RollbackRequest,
+    request: Request,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+    authz: Annotated[AuthzPort, Depends(get_authz)],
+) -> GenerationView:
+    """回滚到已退役代次，原因写入迁移审计记录。"""
+    container = request.app.state.container
+    kb_id = await _generation_kb(container, ctx.workspace_id, generation_id)
+    async with container.session_factory() as db:
+        connection = await db.connection()
+        validation = GenerationValidationService(
+            lambda _: connection,
+            authz,
+            container.content_reader,
+            partial(snapshot_from_active, connection),
+        )
+        service = GenerationActivationService(
+            lambda _: connection,
+            authz,
+            validation,
+            container.content_reader.active_scope,
+        )
+        view = await service.rollback(ctx, kb_id, generation_id, body.reason, connection)
+        await db.commit()
+    return view

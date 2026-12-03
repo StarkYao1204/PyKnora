@@ -116,3 +116,19 @@ def to_source_ref(ref: VersionRef, chunk: TextChunk) -> SourceRef:
         **ref.model_dump(),
         chunk_id=uuid5(NS, f"{ref.version_id}:{chunk.chunk_no}"),
     )
+
+
+def chunk_policy_for(parsed: ParsedContent, policy: ChunkPolicy) -> ChunkPolicy:
+    """按正文结构校正切片策略。
+
+    PDF / DOCX 抽出来的文本没有 ``#`` 标题标记，若沿用 SECTION 策略，
+    ``_by_section`` 会在找不到 headings 时静默回落到 ``_by_lines``。
+    这里显式改成 LINES，让行为可预期，也避免每次入库都在日志里留一次"回落"。
+
+    判定依据是「正文里有没有标题」而不是文件格式：``ParsedContent`` 里没有格式
+    字段（``source_type`` 只有 FILE / URL），标题存在与否是唯一可靠信号。
+    """
+    if policy.strategy == "SECTION" and not headings_of(parsed.text):
+        # ChunkPolicy 是 frozen 模型，必须用 model_copy 而不是直接赋值。
+        return policy.model_copy(update={"strategy": "LINES"})
+    return policy

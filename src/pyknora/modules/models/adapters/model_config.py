@@ -78,7 +78,7 @@ class ModelConfigAdapter:
             )
         if model_type == ModelType.RERANK and (s.rerank_provider or s.rerank_model):
             provider = (s.rerank_provider or "openai_compatible").strip()
-            model_name = (s.rerank_model or "rerank-v1").strip()
+            model_name = (s.rerank_model or "qwen3-rerank").strip()
             endpoint = s.rerank_base_url.strip() or "env://rerank"
             return ModelRuntime(
                 workspace_id=workspace_id,
@@ -90,7 +90,13 @@ class ModelConfigAdapter:
                 provider=provider,
                 endpoint=endpoint,
                 model_name=model_name,
-                api_key=SecretStr(s.rerank_api_key or "env-placeholder"),
+                # 百炼的 Key 是账号级的，rerank 未单独配置时依次回退到通用凭据
+                api_key=SecretStr(
+                    s.rerank_api_key
+                    or s.dashscope_api_key
+                    or s.embedding_api_key
+                    or "env-placeholder"
+                ),
                 timeout_ms=s.rerank_timeout_ms,
                 embedding_dimension=None,
             )

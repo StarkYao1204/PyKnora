@@ -1,7 +1,7 @@
 # PyKnora 开发说明
 
 > 本说明面向所有成员：代码放在哪、四个人怎么一起开发一个模块、怎么验证。
-> 协作流程（分支、PR、冲突处理）见 [COLLABORATION.md](COLLABORATION.md)。
+> 协作分工见本文 §3；架构决策的背景与取舍见 [adr/](adr/)。
 
 ## 1. 目录结构与分层
 
@@ -123,7 +123,7 @@ CI（`.github/workflows/ci.yml`）对每个 PR 执行同一套检查；提交前
 可作为对齐会讨论的参考起点（不构成约束）。在小组把某模块的契约**统一**之前，
 devtools 默认使用镜像（不受主干上尚不一致的真实契约影响）；统一完成后把该模块
 加进 `devtools/compat/loader.py` 的 `ADOPTED_REAL_MODULES`，删掉对应镜像。
-详见 [COLLABORATION.md](COLLABORATION.md) §4。
+详见 [ADR-0002](adr/0002-contract-first.md)。
 
 ## 7. 旧路径 → 新路径对照（给迁移分支用）
 

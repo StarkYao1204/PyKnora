@@ -45,7 +45,7 @@
   对照表（DEVELOPMENT.md §7）迁移即可。
 - 代价：模块间协作必须走契约与端口，联调前需要每模块一次对齐会；
   个人旧分支需要一次性 rebase 适配。
-- 同步项：`docs/DEVELOPMENT.md`、`docs/COLLABORATION.md`、`.importlinter`。
+- 同步项：`docs/DEVELOPMENT.md`、`.importlinter`。
 
 ## 复核
 

@@ -27,7 +27,7 @@ P0 需要多线并行开发（平台/入库/问答/质量等模块），但团�
 
 - 正面：并行开发冲突可控；单测可用 Fake 隔离；部署简单。
 - 代价：需要 `import-linter` 门禁与 CODEOWNERS 维持边界。
-- 同步项：`PROJECT_STRUCTURE.md` §2、`docs/architecture/overview.md`。
+- 同步项：`docs/DEVELOPMENT.md` §1。
 
 ## 复核
 

@@ -1,7 +1,6 @@
 # integration-tests · 契约回归与场景集成
 
-> **依据：** [系统架构](../architecture/overview.md) §11（设计参考）与代码契约
-> `src/pyknora/contracts/`（接口与字段的唯一来源，开发中统一）。
+> **依据：** 代码契约 `src/pyknora/contracts/`（接口与字段的唯一来源，开发中统一）。
 > 场景需要外部依赖时先 `docker compose -f docker/docker-compose.test.yml up -d`。
 
 ## 1. 组织

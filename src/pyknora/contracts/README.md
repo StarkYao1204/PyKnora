@@ -3,8 +3,7 @@
 > **契约即代码：本目录是接口与数据形状的唯一来源。** 字段、枚举、接口路径与端口
 > 签名由小组在开发过程中商定，讨论结论直接写进对应模块的契约文件（走 PR）；
 > 仓库不维护字段规范文档。`devtools/compat/` 的早期镜像只是参考起点，不构成约束。
-> 详见 [ADR-0002](../../../docs/adr/0002-contract-first.md) 与
-> [COLLABORATION.md](../../../docs/COLLABORATION.md) §4。
+> 详见 [ADR-0002](../../../docs/adr/0002-contract-first.md)。
 
 ## 1. 规则
 

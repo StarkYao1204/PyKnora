@@ -4,7 +4,7 @@
 
 > 协作方式：**不按人分模块**。小组一次共同开发一个功能/模块（具体做哪个由小组商定），
 > 目录按系统架构的模块划分，人人可以在当前模块内认领不同层的实现。
-> 详见 [docs/COLLABORATION.md](docs/COLLABORATION.md)。
+> 详见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) §3。
 
 ## 项目定位
 
@@ -85,8 +85,6 @@ make migrate && make seed
 
 | 文档 | 内容 |
 | --- | --- |
-| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 开发说明：结构、模块模板、怎么开发与验证一个模块 |
-| [docs/COLLABORATION.md](docs/COLLABORATION.md) | 代码协作规范：分支、PR、冲突处理、接口统一流程 |
-| [docs/architecture/overview.md](docs/architecture/overview.md) | 系统架构设计参考（M1–M8、流程、权限矩阵、验收门槛） |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 开发说明：结构、模块模板、协作分工、怎么开发与验证一个模块 |
 | [src/pyknora/contracts/](src/pyknora/contracts/README.md) | 代码契约：接口与数据形状的**唯一来源**，字段在开发中由小组统一 |
 | [docs/adr/](docs/adr/) | 架构决策记录 |

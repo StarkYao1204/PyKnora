@@ -60,9 +60,7 @@ async def authorized_search(
 
     async def embed_query(active, query: str, budget: ExecutionBudget):
         del budget
-        return await container.embedding_provider.embed_texts(
-            active.scope.context, [query]
-        )
+        return await container.embedding_provider.embed_texts(active.scope.context, [query])
 
     async def active_versions_for(active):
         docs = table(
@@ -175,15 +173,19 @@ async def list_generations(
     container = request.app.state.container
     async with container.session_factory() as db:
         rows = (
-            await db.execute(
-                select(IndexGeneration)
-                .where(
-                    IndexGeneration.workspace_id == ctx.workspace_id,
-                    IndexGeneration.kb_id == kb_id,
+            (
+                await db.execute(
+                    select(IndexGeneration)
+                    .where(
+                        IndexGeneration.workspace_id == ctx.workspace_id,
+                        IndexGeneration.kb_id == kb_id,
+                    )
+                    .order_by(IndexGeneration.created_at.asc())
                 )
-                .order_by(IndexGeneration.created_at.asc())
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     return [
         GenerationSummary(
             generation_id=r.id,

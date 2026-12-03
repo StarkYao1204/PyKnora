@@ -6,10 +6,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
 import hashlib
 import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import Uuid, column, insert, select, table
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -224,6 +224,7 @@ def build_container(settings: Settings) -> Container:
     chat_provider = ChatProvider(
         model_config.get_runtime, default_temperature=settings.chat_temperature
     )
+
     async def _read_version_text(workspace_id: uuid.UUID, version_id: uuid.UUID) -> str:
         async with session_factory() as db:
             blob = await db.get(SourceBlob, version_id)

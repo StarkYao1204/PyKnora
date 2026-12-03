@@ -15,7 +15,7 @@ import uuid
 from sqlalchemy import select
 
 from pyknora.modules.identity.accounts.models import User
-from pyknora.modules.identity.accounts.repository import normalize_username
+from pyknora.modules.identity.accounts.repository import UserRepository, normalize_username
 from pyknora.modules.identity.tenancy.models import Workspace, WorkspaceMember
 from pyknora.settings import get_settings
 from pyknora.shared.db.engine import make_engine, make_session_factory
@@ -53,9 +53,7 @@ async def create_workspace(name: str, admin_username: str) -> int:
     admin_username = normalize_username(admin_username)
     try:
         async with factory() as session:
-            admin = (
-                await session.execute(select(User).where(User.username == admin_username))
-            ).scalar_one_or_none()
+            admin = await UserRepository().get_by_username(session, admin_username, for_update=True)
             if admin is None:
                 print(
                     f"管理员账号 {admin_username} 不存在，请先 create-user。",

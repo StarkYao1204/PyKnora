@@ -21,6 +21,7 @@ from pyknora.contracts.models import (
     ModelConfigView,
     ProbeResult,
 )
+from pyknora.modules.models.config.schemas import ChatModelOption
 from pyknora.modules.models.config.service import ModelConfigService
 from pyknora.shared.web.dependencies import (
     current_context,
@@ -195,6 +196,17 @@ async def check_model_readiness(
     )
 
 
+@router.get("/CHAT/options", response_model=ApiResponse[Page[ChatModelOption]])
+async def list_chat_options(
+    request: Request,
+    ctx: Annotated[AuthContext, Depends(current_context)],
+    service: Annotated[ModelConfigService, Depends(get_model_config)],
+    page: Annotated[PageRequest, Depends(page_params)],
+) -> ApiResponse[Page[ChatModelOption]]:
+    result = await service.list_chat_options(ctx, page.limit, page.cursor)
+    return ApiResponse(data=result, request_id=request_id_of(request))
+
+
 @router.post(
     "/CHAT/switch/{model_config_id}",
     response_model=ApiResponse[ModelConfigView],
@@ -207,6 +219,5 @@ async def switch_chat_model(
     service: Annotated[ModelConfigService, Depends(get_model_config)],
 ) -> ApiResponse[ModelConfigView]:
     """普通用户与内容贡献者仅可切换已探测通过的 CHAT 模型（EMBEDDING/RERANK 仍限管理员）。"""
-    admin_ctx = ctx.model_copy(update={"role": Role.WORKSPACE_ADMIN})
-    result = await service.activate(admin_ctx, ModelType.CHAT, model_config_id)
+    result = await service.switch_chat(ctx, model_config_id)
     return ApiResponse(data=result, request_id=request_id_of(request))

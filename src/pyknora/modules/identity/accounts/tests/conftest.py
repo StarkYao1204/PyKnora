@@ -74,6 +74,7 @@ def app(session_factory):
     application.state.settings = settings
     application.state.session_factory = session_factory
     application.state.container = types.SimpleNamespace(
+        session_factory=session_factory,
         identity=IdentityService(session_factory, settings.session_ttl_seconds),
         authz=authz,
         tenancy=TenancyService(session_factory, authz),
@@ -97,3 +98,20 @@ async def client(app):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://testserver") as c:
         yield c
+
+
+@pytest.fixture
+def login_as():
+    async def _login(client, username: str, password: str, *, expected_status: int = 200):
+        csrf = (await client.get("/api/v1/auth/csrf")).json()["data"]["csrf_token"]
+        response = await client.post(
+            "/api/v1/auth/login",
+            json={"username": username, "password": password},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert response.status_code == expected_status
+        if expected_status == 200:
+            return {"X-CSRF-Token": response.json()["data"]["csrf_token"]}
+        return {}
+
+    return _login

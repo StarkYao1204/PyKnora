@@ -11,6 +11,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     Enum,
+    Float,
     ForeignKeyConstraint,
     Index,
     Integer,
@@ -72,6 +73,25 @@ GENERATION_VIEW_COLUMNS = (
 )
 
 
+class WorkspaceRetrievalSetting(Base):
+    """工作区级检索参数；缺省时回落到 Settings 中的全局默认值。"""
+
+    __tablename__ = "retrieval_settings"
+    __table_args__ = (
+        CheckConstraint("top_k >= 1 AND top_k <= 50", name="ck_retrieval_settings_top_k"),
+        CheckConstraint(
+            "min_score >= 0 AND min_score <= 1", name="ck_retrieval_settings_min_score"
+        ),
+    )
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    top_k: Mapped[int] = mapped_column(Integer, nullable=False)
+    min_score: Mapped[float] = mapped_column(Float, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class GenerationMigration(Base):
     """已提交的上线与回滚记录，和代次切换同事务写入。"""
 
@@ -90,7 +110,6 @@ class GenerationMigration(Base):
         CheckConstraint("processed_documents >= 0", name="nonnegative_documents"),
         Index("ix_generation_migrations_scope_finished", "workspace_id", "kb_id", "finished_at"),
     )
-
     migration_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     kb_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)

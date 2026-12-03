@@ -7,7 +7,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
@@ -17,6 +18,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pyknora.contracts.enums import ModelType
 from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.models import ModelRuntime
+from pyknora.contracts.runtime import CancelSignal
 
 
 class ChatProvider:
@@ -73,3 +75,34 @@ class ChatProvider:
         )
         content = response.content if isinstance(response.content, str) else str(response.content)
         return content, runtime.model_name
+
+    async def astream_answer(
+        self,
+        ctx: AuthContext,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        cancel: CancelSignal,
+    ) -> AsyncIterator[str]:
+        """逐段产出模型答复；每段前检查取消信号，取消后立即停止生成。"""
+        runtime = await self._get_runtime(ctx.workspace_id, ModelType.CHAT, None)
+        if runtime.provider.casefold() == "mock":
+            answer = (
+                f"[Mock Chat · {runtime.model_name}] 已基于授权证据生成答复：\n{user_prompt[:300]}"
+            )
+            for offset in range(0, len(answer), 12):
+                if cancel.is_cancelled():
+                    return
+                await asyncio.sleep(0)
+                yield answer[offset : offset + 12]
+            return
+
+        llm = self._build_langchain_model(runtime)
+        async for chunk in llm.astream(
+            [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]
+        ):
+            if cancel.is_cancelled():
+                return
+            content = chunk.content if isinstance(chunk.content, str) else str(chunk.content)
+            if content:
+                yield content

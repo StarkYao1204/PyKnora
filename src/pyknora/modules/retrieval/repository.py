@@ -205,3 +205,16 @@ def candidate_versions(ref: GenerationRef, active_version_ids: frozenset[UUID]) 
         )
         .distinct()
     )
+
+
+async def generation_entries(
+    connection: AsyncConnection, generation_id: UUID, version_ids: frozenset[UUID]
+) -> list:
+    """读取代次内、仍处于生效版本的索引条目，供 G2 校验构造样本。"""
+    result = await connection.execute(
+        select(_ENTRIES).where(
+            _ENTRIES.c.generation_id == generation_id,
+            _ENTRIES.c.version_id.in_(sorted(version_ids)),
+        )
+    )
+    return list(result.mappings())

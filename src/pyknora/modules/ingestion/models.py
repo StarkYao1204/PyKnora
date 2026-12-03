@@ -1,4 +1,4 @@
-"""入库域存储模型：任务、尝试与原文字节（对应迁移 0202）。
+"""入库域存储模型：任务、尝试、原文字节与切片正文（0202 / 0301）。
 
 跨模块只存 ID 不建外键（ADR-0003）；归属校验由调用方经端口完成。
 表定义放在名为 ``models`` 的文件里，``shared/db/metadata.py`` 会自动汇总进
@@ -17,6 +17,7 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
     func,
@@ -79,6 +80,41 @@ class SourceBlob(Base):
     document_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class DocumentChunk(Base):
+    """单个切片的**精确正文**与原文定位（对应迁移 0301）。
+
+    这张表替代 ``ContentReaderAdapter`` 早先"返回整篇原文"的占位方案：
+    引用命中后按 ``chunk_id`` 精确取回该切片文本与 locator。
+
+    设计要点：
+    - ``chunk_id`` 由 ``uuid5(version_id:chunk_no)`` 稳定推导，与 ``SourceRef.chunk_id``
+      同源；同一版本重跑直接覆盖，天然幂等。
+    - ``locator`` 存 ``SourceLocator.model_dump()``：PDF 存页码、纯文本存行号、
+      Markdown 存章节路径，前端据此高亮原文。
+    - **不存向量、不存关键词 token**：那些在 ``search_entries``，归检索线。
+      本表写权归 A，读只经 ``ContentReader`` 端口（禁止其他模块直接 join）。
+    """
+
+    __tablename__ = "document_chunks"
+    __table_args__ = (
+        UniqueConstraint("version_id", "chunk_no", name="uq_document_chunks_version_no"),
+    )
+
+    chunk_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    kb_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    document_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    version_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    chunk_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    locator: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    char_start: Mapped[int] = mapped_column(Integer, nullable=False)
+    char_end: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

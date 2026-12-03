@@ -34,9 +34,14 @@ class ContentReaderAdapter(ContentReader):
         session_factory: sessionmaker[AsyncSession],
         *,
         read_version_text: Callable[[uuid.UUID, uuid.UUID], Awaitable[str]] | None = None,
+        # 按 (workspace_id, chunk_id) 取精确切片正文与 locator，由装配层注入。
+        # 为 None 时保持原行为（返回整篇全文），确保接线前 master 不会变红。
+        read_chunk: Callable[[uuid.UUID, uuid.UUID], Awaitable[tuple[str, SourceLocator] | None]]
+        | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._read_version_text = read_version_text
+        self._read_chunk = read_chunk
 
     async def active_scope(self, scope: AuthorizedScope, tx: object | None = None) -> ActiveScope:
         """根据授权范围 + 生效版本指针，返回可检索的生效版本集合。"""
@@ -65,13 +70,28 @@ class ContentReaderAdapter(ContentReader):
             # 版本有效性：仅当其为文档当前生效版本才允许返回原文
             if doc.active_version_id != version.version_id:
                 raise not_found("版本已失效。")
+
+            # 正文取值三级降级：
+            # 1) 有切片回调 → 按 chunk_id 取精确切片正文 + 真实 locator（本期目标）；
+            # 2) 切片缺失（改造前入库的历史数据）→ 退回整篇全文，保证引用不 500；
+            # 3) 都没有 → 空串（保持原占位行为）。
             text_content = ""
-            if self._read_version_text is not None:
+            locator = SourceLocator(kind="SECTION", section_path=[doc.title])
+            if self._read_chunk is not None:
+                record = await self._read_chunk(ctx.workspace_id, source_ref.chunk_id)
+                if record is not None:
+                    text_content, locator = record
+                elif self._read_version_text is not None:
+                    text_content = await self._read_version_text(
+                        ctx.workspace_id, version.version_id
+                    )
+            elif self._read_version_text is not None:
                 text_content = await self._read_version_text(ctx.workspace_id, version.version_id)
+
             excerpt = SourceExcerpt(
                 ref=source_ref,
                 title=doc.title,
-                locator=SourceLocator(kind="SECTION", section_path=[doc.title]),
+                locator=locator,
                 text=text_content,
             )
         return excerpt

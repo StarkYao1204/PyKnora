@@ -36,6 +36,8 @@ from pyknora.contracts.knowledge import (
 from pyknora.contracts.models import ModelProviderPort
 from pyknora.contracts.retrieval import IndexWritePort
 
+from .chunk_store import ChunkStore
+from .chunking import chunk_policy_for
 from .service import Tokenizer, ingest_entries
 
 # ── 本地编排端口（不放 contracts，避免改共享文件）──────────────────────────
@@ -102,6 +104,9 @@ class TaskDeps:
     # 发布已接通：注入 PublishPort 后，在索引写入成功、同一事务内切换生效版本。
     version_judge: VersionJudgePort | None = None
     publisher: PublishPort | None = None
+    # 切片正文存储：注入后 Worker 会在 CHUNK 之后把正文落 document_chunks。
+    # 默认 None 是为了让既有单测（只关心索引与状态机）零改动通过。
+    chunk_store: ChunkStore | None = None
 
 
 # ── 主流程 ──────────────────────────────────────────────────────────────
@@ -138,18 +143,29 @@ async def run_ingest_file(payload: JobPayloadV1, deps: TaskDeps, tx: object) -> 
         parsed = await deps.parser.parse(deps.ctx, raw, SourceType.FILE)
 
         await mark(IngestStage.CHUNK)
-        chunks = await deps.chunker.chunk(deps.ctx, parsed, deps.policy)
-
-        await mark(IngestStage.EMBED)
-        generation_id = await deps.generation_resolver.active_generation(payload, tx)
+        # PDF/DOCX 抽出的文本没有 # 标题，SECTION 策略会静默退化为按行切；
+        # 先按正文结构校正策略，让行为可预期。
+        policy = chunk_policy_for(parsed, deps.policy)
+        chunks = await deps.chunker.chunk(deps.ctx, parsed, policy)
 
         # payload 的四个归属字段构造 VersionRef；INGEST_FILE 的 validator 已保证非空。
+        # 提前到 CHUNK 之后构造：切片正文落库要立刻用它算 chunk_id 与填归属列。
         ref = VersionRef(
             workspace_id=payload.workspace_id,
             kb_id=payload.kb_id,
             document_id=payload.document_id,
             version_id=payload.version_id,
         )
+
+        # 正文落库与索引写入共用同一个 tx：任一步失败，正文与索引一起回滚，
+        # 不会出现「引用能查到正文、检索却搜不到」的半成品状态。
+        # 顺序放在 EMBED 之前：正文落库是纯本地动作，先做；嵌入要调外部 API，
+        # 万一失败，事务回滚会连带把正文一起撤掉，不留脏数据。
+        if deps.chunk_store is not None:
+            await deps.chunk_store.save(tx, ref, chunks, parsed)
+
+        await mark(IngestStage.EMBED)
+        generation_id = await deps.generation_resolver.active_generation(payload, tx)
 
         await mark(IngestStage.INDEX)
         written = await ingest_entries(

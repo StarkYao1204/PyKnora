@@ -22,7 +22,7 @@ from pyknora.contracts.knowledge import JobPayloadV1
 from pyknora.contracts.models import EmbeddingMigrationPlan, ModelRuntime
 from pyknora.modules.ingestion.assembly import DEFAULT_POLICY
 from pyknora.modules.ingestion.chunking import TextChunker
-from pyknora.modules.ingestion.parsing import TextParser
+from pyknora.modules.ingestion.parsing import MAX_FILE_BYTES, FileParser
 from pyknora.modules.ingestion.postgres import (
     PostgresGenerationResolver,
     PostgresJobControl,
@@ -65,6 +65,12 @@ class IngestionRuntime:
         self._session_factory = session_factory
         self._tokenize = tokenize or tokenize_keywords
         self._policy = policy or DEFAULT_POLICY
+        # 单文件上限从配置注入（.env 的 MAX_UPLOAD_BYTES），不在 parsing 里硬编码，
+        # 避免「接口按新值放行、parser 按老值拒绝」的两处漂移。
+        # settings 为 None 时（仅测试装配）退回 parsing 的默认 30MB。
+        self._max_upload_bytes = (
+            settings.max_upload_bytes if settings is not None else MAX_FILE_BYTES
+        )
         self._model_config = ModelConfigAdapter(session_factory, master_key, settings=settings)
 
     def _embedding_provider(self) -> EmbeddingProvider:
@@ -91,7 +97,7 @@ class IngestionRuntime:
         )
         return TaskDeps(
             ctx=ctx,
-            parser=TextParser(),
+            parser=FileParser(self._max_upload_bytes),
             chunker=TextChunker(),
             policy=self._policy,
             model_provider=self._embedding_provider(),

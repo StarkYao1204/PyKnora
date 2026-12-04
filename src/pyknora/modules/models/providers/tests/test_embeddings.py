@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -68,6 +68,44 @@ class EmbeddingTests(IsolatedAsyncioTestCase):
         result = await self.provider.embed_texts(self.ctx, ["差旅"], plan)
         self.assertEqual(result.model_config_id, plan.to_config_id)
         self.get_runtime.assert_awaited_with(self.workspace_id, "EMBEDDING", plan)
+
+    async def test_http_embeddings_are_sent_in_batches_of_ten(self):
+        """百炼单次最多 10 条：12 条输入必须拆成 10 + 2 两批，且顺序不变。"""
+        from pydantic import SecretStr
+
+        self.runtime.provider = "openai_compatible"
+        self.runtime.endpoint = "https://example.com/v1"
+        self.runtime.api_key = SecretStr("key")
+        self.runtime.timeout_ms = 30000
+        self.runtime.embedding_dimension = None
+
+        def fake_response(payload):
+            return SimpleNamespace(
+                raise_for_status=lambda: None,
+                json=lambda: {
+                    "data": [
+                        {
+                            "index": i,
+                            "embedding": [float(text.removeprefix("第").removesuffix("条")), 1.0],
+                        }
+                        for i, text in enumerate(payload["input"])
+                    ]
+                },
+            )
+
+        client = AsyncMock()
+        client.post = AsyncMock(side_effect=lambda url, json, headers: fake_response(json))
+        client.__aenter__ = AsyncMock(return_value=client)
+        client.__aexit__ = AsyncMock(return_value=None)
+        texts = [f"第{i}条" for i in range(12)]
+        with patch(
+            "pyknora.modules.models.providers.embeddings.httpx.AsyncClient", return_value=client
+        ):
+            result = await self.provider.embed_texts(self.ctx, texts)
+
+        self.assertEqual([len(call.kwargs["json"]["input"]) for call in client.post.await_args_list], [10, 2])
+        self.assertEqual(result.vectors, [[float(i), 1.0] for i in range(12)])
+        self.assertEqual(result.dimension, 2)
 
     def test_batch_rejects_wrong_dimension(self):
         with self.assertRaises(ValidationError):

@@ -40,10 +40,11 @@ def _set_session_cookie(response: Response, settings: Settings, token: str) -> N
 
 
 def _set_csrf_cookie(response: Response, settings: Settings, token: str) -> None:
+    # CSRF cookie 必须 Non-HttpOnly：前端 JS 需要读它再塞进 X-CSRF-Token header
     response.set_cookie(
         key=settings.csrf_cookie_name,
         value=token,
-        httponly=settings.session_cookie_httponly,
+        httponly=False,
         secure=settings.session_cookie_secure,
         samesite=settings.session_cookie_samesite,
         path=settings.session_cookie_path,

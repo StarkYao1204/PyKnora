@@ -4,15 +4,28 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 
 from pyknora.app.container import build_container
 from pyknora.app.error_handlers import register_error_handlers
 from pyknora.app.routers import api_router
 from pyknora.settings import Settings, get_settings
 from pyknora.shared.web.request_context import REQUEST_ID_HEADER, resolve_request_id
+
+
+_STATIC_DIR = Path(__file__).parent / "static"
+
+
+def _frontend_html(csrf_cookie: str, csrf_header: str) -> str:
+    """读取 SPA 模板，替换 CSRF cookie/header 占位符后返回。"""
+    template = (_STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    return template.replace("__PK_CSRF_COOKIE__", csrf_cookie).replace(
+        "__PK_CSRF_HEADER__", csrf_header
+    )
 
 
 def _inject_csrf_scheme(app: FastAPI) -> dict:
@@ -142,6 +155,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_error_handlers(app)
     app.include_router(api_router)
 
+    # 前端静态资源：/static/styles.css / /static/api.js / /static/app.js
+    # mount 在前，FastAPI 优先匹配，不会被下方 SPA fallback 兜底
+    app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+
     @app.get("/docs", include_in_schema=False)
     async def custom_docs() -> HTMLResponse:
         settings = app.state.settings
@@ -150,6 +167,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 csrf_header=settings.csrf_header_name,
                 csrf_cookie=settings.csrf_cookie_name,
                 session_cookie=settings.session_cookie_name,
+            )
+        )
+
+    @app.get("/", include_in_schema=False)
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_frontend(request: Request, full_path: str = "") -> HTMLResponse:
+        """SPA 前端：所有非 API/非 docs 的 GET 都返回同一 HTML，由 hash 路由处理。"""
+        # /api/* 和 /docs 已由上方路由匹配，这里不处理；只放行前端 SPA
+        if full_path.startswith("api/") or full_path == "openapi.json":
+            from fastapi import HTTPException
+            raise HTTPException(status_code=404)
+        settings = request.app.state.settings
+        return HTMLResponse(
+            _frontend_html(
+                csrf_cookie=settings.csrf_cookie_name,
+                csrf_header=settings.csrf_header_name,
             )
         )
 

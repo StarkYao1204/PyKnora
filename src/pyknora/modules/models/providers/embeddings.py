@@ -82,20 +82,32 @@ async def _embed_openai_compatible(runtime: Any, texts: Sequence[str]) -> Embedd
     if api_key and api_key != "env-placeholder":
         headers["Authorization"] = f"Bearer {api_key}"
 
+    # 百炼 /embeddings 单次最多 10 条（batch size is invalid, it should not be larger than 10）。
+    # 分批发送，按批内 index 排序后拼回原顺序，保持与调用方 texts 一一对应。
+    batch_size = 10
+    vectors: list[list[float]] = []
+    dimension = 0
     async with httpx.AsyncClient(timeout=timeout_s) as client:
-        resp = await client.post(
-            url,
-            json={"model": getattr(runtime, "model_name", ""), "input": list(texts)},
-            headers=headers,
-        )
-        resp.raise_for_status()
-        payload = resp.json()
-
-    items = sorted(payload["data"], key=lambda item: item.get("index", 0))
-    vectors = [[float(v) for v in item["embedding"]] for item in items]
+        for start in range(0, len(texts), batch_size):
+            chunk = list(texts[start : start + batch_size])
+            resp = await client.post(
+                url,
+                json={"model": getattr(runtime, "model_name", ""), "input": chunk},
+                headers=headers,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            items = sorted(payload["data"], key=lambda item: item.get("index", 0))
+            batch_vectors = [[float(v) for v in item["embedding"]] for item in items]
+            if len(batch_vectors) != len(chunk):
+                raise ValueError("Embedding 接口返回数量与请求数量不一致")
+            if dimension == 0:
+                dimension = len(batch_vectors[0])
+            elif any(len(vector) != dimension for vector in batch_vectors):
+                raise ValueError("Embedding 接口返回的向量维度不一致")
+            vectors.extend(batch_vectors)
     if not vectors:
         raise ValueError("Embedding 接口返回空向量列表")
-    dimension = len(vectors[0])
     return EmbeddingBatch(
         model_config_id=runtime.model_config_id,
         dimension=dimension,

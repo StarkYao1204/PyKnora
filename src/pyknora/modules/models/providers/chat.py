@@ -36,12 +36,23 @@ class ChatProvider:
     def _build_langchain_model(self, runtime: ModelRuntime) -> Any:
         provider = runtime.provider.casefold()
         model_provider = "openai" if provider in {"openai_compatible", "openai"} else provider
+        model_name = runtime.model_name.casefold()
+
+        # 某些模型（如 kimi-k3 系列）不支持 temperature 参数，
+        # 为了通用兼容，默认不传 temperature，让模型用自己的默认值。
         kwargs: dict[str, Any] = {
             "model": runtime.model_name,
             "model_provider": model_provider,
-            "temperature": self._default_temperature,
             "timeout": max(1.0, runtime.timeout_ms / 1000.0),
         }
+        # 只有明确支持的模型族才显式传 temperature
+        _supports_temp = (
+            "kimi-k3" not in model_name
+            and "deepseek-reasoner" not in model_name
+        )
+        if _supports_temp:
+            kwargs["temperature"] = self._default_temperature
+
         api_key = runtime.api_key.get_secret_value()
         if api_key and api_key != "env-placeholder":
             kwargs["api_key"] = api_key

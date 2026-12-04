@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PyKnora - 企业可信知识问答平台</title>
+<!-- Tailwind CSS（CDN，开发用） -->
+<script src="https://cdn.tailwindcss.com"></script>
+<!-- 自定义样式 -->
+<link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen">
+
+<!-- 根容器（SPA 渲染入口） -->
+<div id="app"></div>
+
+<!-- ============================================================
+  后端注入的运行时配置（CSRF cookie 名 / header 名从 .env 读取）
+  由 app/main.py 的 _frontend_html() 在返回 HTML 前替换占位符
+============================================================ -->
+<script>
+window.__PK_CONFIG__ = {
+  CSRF_COOKIE: '__PK_CSRF_COOKIE__',
+  CSRF_HEADER: '__PK_CSRF_HEADER__',
+};
+</script>
+
+<!-- 依赖顺序：api.js（状态/API 客户端）→ app.js（路由/页面渲染） -->
+<script src="/static/api.js" defer></script>
+<script src="/static/app.js" defer></script>
+</body>
+</html>

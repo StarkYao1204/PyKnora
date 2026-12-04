@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import sessionmaker
 
 from pyknora.app.ingest_runtime import IngestionRuntime
-from pyknora.contracts.enums import GenerationStatus, GrantLevel, ModelType
+from pyknora.contracts.enums import GenerationStatus, GrantLevel, ModelType, SourceType
 from pyknora.contracts.identity import AuthContext, AuthzPort
 from pyknora.contracts.knowledge import SourceLocator, SourceRef
 from pyknora.contracts.models import ModelConfigPort
@@ -26,6 +26,7 @@ from pyknora.modules.identity.accounts.service import IdentityService
 from pyknora.modules.identity.adapters.authz import AuthzAdapter
 from pyknora.modules.identity.tenancy.service import TenancyService
 from pyknora.modules.ingestion.models import SourceBlob
+from pyknora.modules.ingestion.parsing import FileParser
 from pyknora.modules.knowledge.content_reader import ContentReaderAdapter
 from pyknora.modules.knowledge.service import DocumentService, KnowledgeService
 from pyknora.modules.knowledge.versioning import KnowledgePublisher, KnowledgeVersionJudge
@@ -281,7 +282,21 @@ def build_container(settings: Settings) -> Container:
             blob = await db.get(SourceBlob, version_id)
             if blob is None or blob.workspace_id != workspace_id:
                 return ""
-            return blob.content.decode("utf-8", errors="replace")
+            # 不能直接 .decode("utf-8") —— DOCX/PDF 是二进制，硬解会出乱码。
+            # 必须走完整的格式嗅探 + 解析链路。
+            try:
+                parser = FileParser()
+                parsed = await parser.parse(
+                    AuthContext(
+                        request_id="", actor_type="", actor_id="", workspace_id=workspace_id
+                    ),
+                    blob.content,
+                    SourceType.FILE,
+                )
+                return parsed.text
+            except Exception:
+                # 解析失败兜底：退回 replace 解码保证不 500（虽然可能还是乱码）。
+                return blob.content.decode("utf-8", errors="replace")
 
     return Container(
         settings=settings,

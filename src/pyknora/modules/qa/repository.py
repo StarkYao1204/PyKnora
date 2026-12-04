@@ -19,7 +19,7 @@ async def create_conversation(
         workspace_id=workspace_id,
         actor_id=actor_id,
         kb_ids=[str(item) for item in kb_ids],
-        created_at=datetime.now(UTC),
+        created_at=datetime.now(UTC).replace(tzinfo=None),
     )
     db.add(conversation)
     await db.flush()
@@ -79,7 +79,7 @@ async def add_message(
         content=content,
         citations=citations or [],
         status=status,
-        created_at=datetime.now(UTC),
+        created_at=datetime.now(UTC).replace(tzinfo=None),
     )
     db.add(message)
     await db.flush()

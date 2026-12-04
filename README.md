@@ -89,7 +89,6 @@ docker compose -f docker/docker-compose.lan.yml down   # 停止（保留数据�
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 结构、模块模板、协作方式、测试与命令 |
 | [docs/FRONTEND-INTEGRATION.md](docs/FRONTEND-INTEGRATION.md) | 登录 → 上传 → 轮询 → 检索 → 流式问答一页对接说明 |
 | [docs/adr/](docs/adr/) | 模块化单体、契约优先、库归属、Celery 队列、两角色权限 |
-| [Yao/Bugfix-Walkthrough.md](Yao/Bugfix-Walkthrough.md) | 全流程讲解与功能清单 |
 | [src/pyknora/contracts/](src/pyknora/contracts/README.md) | 代码契约：跨模块接口与数据形状的唯一来源 |
 | `src/pyknora/modules/*/README.md` | 各模块职责、对外接口与当前状态 |
 

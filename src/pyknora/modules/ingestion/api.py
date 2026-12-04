@@ -5,9 +5,10 @@
 
 状态码：
 - 201：新任务已受理，正文解析在 Worker 里做，前端凭 job_id 轮询任务详情。
-- 200：幂等命中，内容与生效版本一致，不建任务（job_id 为 None，job_status 为 SKIPPED）。
-- 503：任务队列不可用（可重试）。任务已登记但没能入队，这里把它置为 FAILED，
-  不让它永远停在 QUEUED。
+- 200：幂等命中，内容与某个已入库版本一致（生效或历史），不建任务
+  （job_id 为 None，job_status 为 SKIPPED）。
+- 503：任务队列不可用（可重试）。任务与版本都已登记但没能入队，这里把两者置为
+  FAILED，不让它们永远停在 QUEUED。
 """
 
 from __future__ import annotations
@@ -86,11 +87,14 @@ async def _read_limited(file: UploadFile, limit: int) -> bytes:
     return b"".join(blocks)
 
 
-async def _mark_job_failed(container: Any, payload: JobPayloadV1, reason: str) -> None:
-    """投递失败：任务没进队列，登记一条失败并把任务置为 FAILED。
+async def _mark_job_failed(
+    container: Any, ctx: AuthContext, payload: JobPayloadV1, reason: str
+) -> None:
+    """投递失败：任务没进队列，登记一条失败并把任务与版本都置为 FAILED。
 
     与 Worker 的失败补记不同——这里用 ORM 而不是 ``PostgresJobControl.record_failure``：
     本函数只在 API 进程里跑，且单测用的是 sqlite，SQL 方言必须保持中立。
+    版本没有进入 Worker，必须同步置 FAILED，否则会永远停在 QUEUED（前端显示「解析中」）。
     """
     async with container.session_factory() as db:
         await db.execute(
@@ -114,6 +118,18 @@ async def _mark_job_failed(container: Any, payload: JobPayloadV1, reason: str) -
                 finished_at=func.now(),
             )
         )
+        # 入库任务必有 version_id；清理/迁移类载荷可能没有，按存在才回写版本状态。
+        if payload.kb_id and payload.document_id and payload.version_id:
+            await container.version_status.mark_failed(
+                ctx,
+                VersionRef(
+                    workspace_id=payload.workspace_id,
+                    kb_id=payload.kb_id,
+                    document_id=payload.document_id,
+                    version_id=payload.version_id,
+                ),
+                db,
+            )
         await db.commit()
 
 
@@ -271,20 +287,35 @@ async def _accept_upload(
     is_new_version = False
     if reused is not None:
         version = reused
-        if version.status != VersionStatus.READY.value:
-            # 之前失败或中断的版本：状态排回队列，等 Worker 重新领取。
-            async with container.session_factory() as db:
-                await container.version_status.mark_queued(
-                    ctx,
-                    VersionRef(
-                        workspace_id=ctx.workspace_id,
-                        kb_id=kb_id,
-                        document_id=document_id,
-                        version_id=version.version_id,
-                    ),
-                    db,
-                )
-                await db.commit()
+        if version.status == VersionStatus.READY.value:
+            # 内容命中了历史已入库版本（例如用户重传旧文件想「回滚」）：不生成新版本、
+            # 不重新排队，也不切生效指针——否则前端会提示「新版本已受理」却永远不生效。
+            body = UploadAcceptedResponse(
+                job_id=None,
+                verdict=VersionVerdict.UNCHANGED.value,
+                document_id=document_id,
+                version_id=version.version_id,
+                content_sha256=content_sha256,
+                job_status="SKIPPED",
+                version_no=version.version_no,
+                is_new_version=False,
+            )
+            return JSONResponse(
+                status_code=status.HTTP_200_OK, content=body.model_dump(mode="json")
+            )
+        # 之前失败或中断的版本：状态排回队列，等 Worker 重新领取。
+        async with container.session_factory() as db:
+            await container.version_status.mark_queued(
+                ctx,
+                VersionRef(
+                    workspace_id=ctx.workspace_id,
+                    kb_id=kb_id,
+                    document_id=document_id,
+                    version_id=version.version_id,
+                ),
+                db,
+            )
+            await db.commit()
     else:
         version = await container.documents.register_version(
             ctx,
@@ -346,7 +377,7 @@ async def _accept_upload(
     try:
         await resolve_queue(container).enqueue(payload)
     except DomainError as exc:
-        await _mark_job_failed(container, payload, exc.message)
+        await _mark_job_failed(container, ctx, payload, exc.message)
         raise
 
     return UploadAcceptedResponse(
@@ -414,8 +445,8 @@ async def retry_ingestion_job(
     try:
         await resolve_queue(container).enqueue(payload)
     except DomainError as exc:
-        # 已重新排队却投递失败：回写失败，不让它停在 QUEUED。
-        await _mark_job_failed(container, payload, exc.message)
+        # 已重新排队却投递失败：回写失败，不让任务与版本停在 QUEUED。
+        await _mark_job_failed(container, ctx, payload, exc.message)
         raise
     async with container.session_factory() as db:
         return (await load_job(db, job_id=job_id, workspace_id=ctx.workspace_id)).view

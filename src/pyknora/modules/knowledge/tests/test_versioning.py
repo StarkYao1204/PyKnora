@@ -92,3 +92,19 @@ async def test_version_judge_and_publisher_lifecycle(session_factory, doc_servic
 
     updated_doc = await doc_service.get_document(ctx, doc.document_id)
     assert updated_doc.active_version_id == v2.version_id
+
+    # 4. 历史版本晚到（或重放）：只把自己置 READY，不把生效指针拨回旧版本
+    async with session_factory() as db:
+        await publisher.activate_version(
+            ctx,
+            VersionRef(
+                workspace_id=ws_id,
+                kb_id=kb_id,
+                document_id=doc.document_id,
+                version_id=v1.version_id,
+            ),
+            db,
+        )
+        await db.commit()
+    final_doc = await doc_service.get_document(ctx, doc.document_id)
+    assert final_doc.active_version_id == v2.version_id

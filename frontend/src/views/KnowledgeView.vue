@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import Icon from "../components/Icon.vue";
 import Modal from "../components/Modal.vue";
 import UploadModal from "../components/UploadModal.vue";
@@ -37,6 +37,16 @@ const readiness = ref<any>(null);
 const filter = ref<"all" | "ok" | "pending" | "failed">("all");
 const checked = ref<Set<string>>(new Set());
 const batchBusy = ref(false);
+let versionTimer: number | undefined;
+
+function stopVersionPolling() {
+  if (versionTimer) {
+    window.clearInterval(versionTimer);
+    versionTimer = undefined;
+  }
+}
+
+onBeforeUnmount(stopVersionPolling);
 
 const searchOpen = ref(false);
 const searchQuery = ref("");
@@ -226,6 +236,35 @@ async function saveKb() {
   }
 }
 
+async function pollNewVersion(jobId: string) {
+  stopVersionPolling();
+  const started = Date.now();
+  const tick = async () => {
+    try {
+      const job = await api.job(auth.workspaceId, jobId);
+      if (["SUCCEEDED", "FAILED", "CANCELLED"].includes(job.status)) {
+        stopVersionPolling();
+        if (job.status === "SUCCEEDED") {
+          toast.ok("新版本已入库并生效");
+        } else {
+          toast.err(
+            job.failure_reason ||
+              `新版本入库${job.status === "FAILED" ? "失败" : "已取消"}，旧版本继续生效`,
+          );
+        }
+        await loadDocuments();
+      } else if (Date.now() - started > 180000) {
+        stopVersionPolling();
+        toast.info("新版本仍在入库，请稍后刷新查看");
+      }
+    } catch {
+      stopVersionPolling();
+    }
+  };
+  versionTimer = window.setInterval(tick, 1500);
+  await tick();
+}
+
 async function uploadNewVersion(doc: DocRow) {
   const input = document.createElement("input");
   input.type = "file";
@@ -235,11 +274,12 @@ async function uploadNewVersion(doc: DocRow) {
     if (!file) return;
     try {
       const result = await api.upload(auth.workspaceId, doc.kb_id, file, doc.document_id);
-      toast.ok(
-        result?.job_status === "SKIPPED"
-          ? "内容与当前生效版本一致，已跳过"
-          : `新版本 v${result?.version_no ?? "?"} 已受理，入库完成后自动生效`,
-      );
+      if (result?.job_status === "SKIPPED") {
+        toast.ok("内容与已有版本一致，未生成新版本");
+      } else {
+        toast.ok(`新版本 v${result?.version_no ?? "?"} 已受理，正在后台入库`);
+        if (result?.job_id) void pollNewVersion(result.job_id);
+      }
       await loadDocuments();
     } catch (err: any) {
       toast.err(err?.message || "上传新版本失败");

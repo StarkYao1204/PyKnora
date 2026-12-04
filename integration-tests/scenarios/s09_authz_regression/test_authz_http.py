@@ -23,6 +23,7 @@ from sqlalchemy import Column, MetaData, Table, Uuid
 from pyknora.app import container as app_container
 from pyknora.app.main import create_app
 from pyknora.contracts.enums import GenerationStatus, Role
+from pyknora.contracts.errors import DomainError, ErrorCode
 from pyknora.contracts.knowledge import JobPayloadV1, SourceRef
 from pyknora.contracts.models import EmbeddingBatch
 from pyknora.contracts.retrieval import ConfigFingerprint
@@ -66,6 +67,17 @@ class _CapturingQueue:
 
     async def enqueue(self, payload: JobPayloadV1) -> None:
         self.payloads.append(payload)
+
+
+class _FailingQueue:
+    """模拟 broker 不可用：投递一律抛可重试的 QUEUE_UNAVAILABLE。"""
+
+    async def enqueue(self, payload: JobPayloadV1) -> None:
+        raise DomainError(
+            ErrorCode.QUEUE_UNAVAILABLE,
+            "任务队列暂不可用，请稍后重试。",
+            retryable=True,
+        )
 
 
 def _source() -> SourceRef:
@@ -496,3 +508,92 @@ async def test_chat_model_is_switched_by_admins_only(http_env, member_name) -> N
         )
         assert denied_settings.status_code == 403
         assert (await admin.get(retrieval_settings)).json() == settings_before
+
+
+async def test_upload_new_version_http_and_history_dedupe(http_env, monkeypatch) -> None:
+    """显式 document_id 覆盖：生新版本；他人 404；管理员代传归属不变；重传历史版本不再入队。"""
+    local = http_env.local
+    queue = _CapturingQueue()
+    monkeypatch.setattr(http_env.app.state.container, "ingestion_queue", queue)
+    url = _upload_url(local, local.kb_id)
+    v2_content = b"Local policy content v2"
+
+    async with (
+        _client(http_env) as bob,
+        _client(http_env) as alice,
+        _client(http_env) as admin,
+    ):
+        bob_headers = await _login(bob, "bob")
+        uploaded = await bob.post(
+            url,
+            files={"file": ("local_v2.txt", v2_content, "text/plain")},
+            data={"document_id": str(local.document_id)},
+            headers=bob_headers,
+        )
+        assert uploaded.status_code == 201, uploaded.text
+        body = uploaded.json()
+        assert body["document_id"] == str(local.document_id)
+        assert body["verdict"] == "CHANGED"
+        assert body["version_no"] == 2 and body["is_new_version"] is True
+        assert len(queue.payloads) == 1
+
+        # 模拟该版本已入库但未生效（被更新版本取代）：重传同内容应幂等跳过，不再建任务。
+        async with http_env.app.state.session_factory.begin() as session:
+            version = await session.get(DocumentVersion, uuid.UUID(body["version_id"]))
+            assert version is not None
+            version.status = "READY"
+        reopened = await bob.post(
+            url,
+            files={"file": ("local_v2_again.txt", v2_content, "text/plain")},
+            data={"document_id": str(local.document_id)},
+            headers=bob_headers,
+        )
+        assert reopened.status_code == 200, reopened.text
+        reopened_body = reopened.json()
+        assert reopened_body["job_status"] == "SKIPPED"
+        assert reopened_body["verdict"] == "UNCHANGED"
+        assert reopened_body["version_no"] == 2 and reopened_body["is_new_version"] is False
+        assert len(queue.payloads) == 1
+
+        # 同工作区非归属人不能给他人文档传新版本。
+        alice_headers = await _login(alice, "alice")
+        denied = await alice.post(
+            url,
+            files={"file": ("hijack.txt", b"hijack", "text/plain")},
+            data={"document_id": str(local.document_id)},
+            headers=alice_headers,
+        )
+        assert denied.status_code == 404, denied.text
+
+        # 管理员可代传新版本，文档归属保持不变。
+        admin_headers = await _login(admin, "administrator")
+        delegated = await admin.post(
+            url,
+            files={"file": ("admin_v3.txt", b"admin content v3", "text/plain")},
+            data={"document_id": str(local.document_id)},
+            headers=admin_headers,
+        )
+        assert delegated.status_code == 201, delegated.text
+        assert delegated.json()["version_no"] == 3
+        doc = (await admin.get(f"{_kb(local)}/documents/{local.document_id}")).json()
+        assert doc["owner_user_id"] == str(http_env.other_user)
+
+
+async def test_queue_failure_marks_version_failed(http_env, monkeypatch) -> None:
+    """投递失败：任务与版本都应置 FAILED，旧生效版本保持不变。"""
+    local = http_env.local
+    monkeypatch.setattr(http_env.app.state.container, "ingestion_queue", _FailingQueue())
+    async with _client(http_env) as bob:
+        headers = await _login(bob, "bob")
+        response = await bob.post(
+            _upload_url(local, local.kb_id),
+            files={"file": ("queue_down.txt", b"queue down", "text/plain")},
+            data={"document_id": str(local.document_id)},
+            headers=headers,
+        )
+        assert response.status_code == 503, response.text
+        versions = (await bob.get(f"{_kb(local)}/documents/{local.document_id}/versions")).json()
+        status_by_no = {item["version_no"]: item["status"] for item in versions}
+        assert status_by_no == {1: "READY", 2: "FAILED"}
+        doc = (await bob.get(f"{_kb(local)}/documents/{local.document_id}")).json()
+        assert doc["active_version_id"] == str(local.version_id)

@@ -9,7 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from pyknora.contracts.models import EmbeddingMigrationPlan
 from pyknora.contracts.retrieval import SearchEntry
-from pyknora.modules.retrieval.index_writer import delete_version_entries, upsert_entries
+from pyknora.modules.retrieval.index_writer import (
+    delete_scope_entries,
+    delete_version_entries,
+    upsert_entries,
+)
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -35,7 +39,10 @@ class PostgresIndexWriter:
         migration_plan: EmbeddingMigrationPlan | None = None,
     ) -> int:
         if migration_plan is not None:
-            raise NotImplementedError("迁移写入需要有效版本快照与目标配置校验")
+            if migration_plan.workspace_id != attempt.workspace_id:
+                raise ValueError("迁移计划与本次写入的工作区不一致")
+            if migration_plan.to_config_id != entries[0].embedding_config_id:
+                raise ValueError("迁移计划的目标配置与索引批次不一致")
         if not entries:
             return 0
 
@@ -76,3 +83,21 @@ class PostgresIndexWriter:
         self, ref: VersionRef, tx: object, generation_id: UUID | None = None
     ) -> int:
         return await delete_version_entries(self._connection_for(tx), ref, generation_id)
+
+    async def delete_scope(
+        self,
+        *,
+        workspace_id: UUID,
+        kb_id: UUID,
+        document_id: UUID | None,
+        limit: int,
+        tx: object,
+    ) -> int:
+        """删除清理入口：按文档或整库回收索引条目（带软删守卫，分批）。"""
+        return await delete_scope_entries(
+            self._connection_for(tx),
+            workspace_id=workspace_id,
+            kb_id=kb_id,
+            document_id=document_id,
+            batch_size=limit,
+        )

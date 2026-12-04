@@ -8,7 +8,7 @@ from httpx import ASGITransport, AsyncClient
 
 from pyknora.contracts.enums import GrantLevel, Role
 from pyknora.contracts.errors import DomainError
-from pyknora.modules.identity.tenancy.models import KbAccess, Workspace, WorkspaceMember
+from pyknora.modules.identity.tenancy.models import Workspace, WorkspaceMember
 
 OLD_PASSWORD = "legacy"
 NEW_PASSWORD = "a replacement password"
@@ -16,12 +16,14 @@ NEW_PASSWORD = "a replacement password"
 
 @dataclass(frozen=True)
 class WorkspaceSeed:
+    """一个账号只属一个工作区：两个工作区各有自己的管理员与成员。"""
+
     first: uuid.UUID
     second: uuid.UUID
     administrator: uuid.UUID
-    shared_member: uuid.UUID
-    local_member: uuid.UUID
-    kb: uuid.UUID
+    member: uuid.UUID
+    second_administrator: uuid.UUID
+    second_member: uuid.UUID
 
 
 @pytest.fixture
@@ -30,9 +32,9 @@ async def workspaces(session_factory, create_user):
         first=uuid.uuid4(),
         second=uuid.uuid4(),
         administrator=await create_user("admin", OLD_PASSWORD),
-        shared_member=await create_user("shared-member", OLD_PASSWORD),
-        local_member=await create_user("local-member", OLD_PASSWORD),
-        kb=uuid.uuid4(),
+        member=await create_user("member", OLD_PASSWORD),
+        second_administrator=await create_user("second-admin", OLD_PASSWORD),
+        second_member=await create_user("second-member", OLD_PASSWORD),
     )
     async with session_factory.begin() as session:
         session.add_all(
@@ -44,18 +46,13 @@ async def workspaces(session_factory, create_user):
         await session.flush()
         for workspace_id, user_id, role in (
             (seed.first, seed.administrator, Role.WORKSPACE_ADMIN),
-            (seed.first, seed.shared_member, Role.CONTRIBUTOR),
-            (seed.second, seed.shared_member, Role.KNOWLEDGE_USER),
-            (seed.first, seed.local_member, Role.KNOWLEDGE_USER),
+            (seed.first, seed.member, Role.USER),
+            (seed.second, seed.second_administrator, Role.WORKSPACE_ADMIN),
+            (seed.second, seed.second_member, Role.USER),
         ):
             session.add(
                 WorkspaceMember(workspace_id=workspace_id, user_id=user_id, role=role.value)
             )
-        session.add(
-            KbAccess(
-                workspace_id=seed.first, user_id=seed.shared_member, kb_id=seed.kb, level="READ"
-            )
-        )
     return seed
 
 
@@ -63,54 +60,83 @@ async def test_suspend_and_restore_member(app, client, workspaces, login_as) -> 
     admin_headers = await login_as(client, "admin", OLD_PASSWORD)
     first = f"/api/v1/workspaces/{workspaces.first}"
     second = f"/api/v1/workspaces/{workspaces.second}"
-    access = f"{first}/members/{workspaces.shared_member}/access"
-    kb = f"{first}/retrieval/knowledge-bases/{workspaces.kb}/generations"
+    access = f"{first}/members/{workspaces.member}/access"
+    members = f"{first}/members"
     authz = app.state.container.authz
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
-    ) as member:
-        member_headers = await login_as(member, "shared-member", OLD_PASSWORD)
-        token = member.cookies.get(app.state.settings.session_cookie_name)
+    ) as member_client:
+        member_headers = await login_as(member_client, "member", OLD_PASSWORD)
+        token = member_client.cookies.get(app.state.settings.session_cookie_name)
         principal = await app.state.container.identity.resolve_session(token)
         ctx = await authz.resolve(principal, workspaces.first, uuid.uuid4())
-        assert (await member.get(kb)).status_code == 200
+        assert ctx.role == Role.USER
+        assert (await member_client.get(first)).status_code == 200
         assert (
-            await member.put(access, json={"enabled": False}, headers=member_headers)
+            await member_client.put(access, json={"enabled": False}, headers=member_headers)
         ).status_code == 403
         assert (await client.put(access, json={"enabled": False})).status_code == 403
         assert (
             await client.put(access, json={"enabled": "false"}, headers=admin_headers)
         ).status_code == 422
+        # 管理员不能停用自己：工作区必须至少保留一位启用的管理员。
         admin_access = f"{first}/members/{workspaces.administrator}/access"
         blocked = await client.put(admin_access, json={"enabled": False}, headers=admin_headers)
         assert blocked.status_code == 409
+        # 另一个工作区的管理员管不了这里。
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as other_admin:
+            other_headers = await login_as(other_admin, "second-admin", OLD_PASSWORD)
+            assert (
+                await other_admin.put(access, json={"enabled": False}, headers=other_headers)
+            ).status_code == 403
+            assert (await other_admin.get(members, headers=other_headers)).status_code == 403
 
         suspended = await client.put(access, json={"enabled": False}, headers=admin_headers)
         assert suspended.status_code == 200
         assert suspended.json()["data"]["enabled"] is False
-        assert (await member.get(first)).status_code == 403
-        assert (await member.get(kb)).status_code == 403
-        assert (await member.get(second)).status_code == 200
-        assert (await member.get("/api/v1/auth/me")).status_code == 200
-        available = (await member.get("/api/v1/workspaces")).json()["data"]["items"]
-        assert [item["workspace_id"] for item in available] == [str(workspaces.second)]
-        managed = (await client.get(f"{first}/members")).json()["data"]["items"]
+        # 停用后：工作区内的访问立刻被拒，但账号本身还在（仍可读 /auth/me）。
+        assert (await member_client.get(first)).status_code == 403
+        assert (await member_client.get(second)).status_code == 403
+        assert (await member_client.get("/api/v1/auth/me")).status_code == 200
+        available = (await member_client.get("/api/v1/workspaces")).json()["data"]["items"]
+        assert available == []
+        managed = (await client.get(members, headers=admin_headers)).json()["data"]["items"]
         assert any(
-            item["user"]["user_id"] == str(workspaces.shared_member) and not item["enabled"]
+            item["user"]["user_id"] == str(workspaces.member) and not item["enabled"]
             for item in managed
         )
         with pytest.raises(DomainError, match="无权访问"):
-            await authz.require_kbs(ctx, [workspaces.kb], GrantLevel.READ)
+            await authz.require_kbs(ctx, [uuid.uuid4()], GrantLevel.READ)
         with pytest.raises(DomainError, match="无权访问"):
             await authz.recheck_actor(
-                workspaces.first, workspaces.shared_member, [workspaces.kb], GrantLevel.READ
+                workspaces.first, workspaces.member, [uuid.uuid4()], GrantLevel.READ
             )
 
         restored = await client.put(access, json={"enabled": True}, headers=admin_headers)
         assert restored.status_code == 200
         assert restored.json()["data"]["enabled"] is True
-        assert restored.json()["data"]["role"] == Role.CONTRIBUTOR.value
-        assert (await member.get(kb)).status_code == 200
+        assert restored.json()["data"]["role"] == Role.USER.value
+        assert (await member_client.get(first)).status_code == 200
+
+
+async def test_remove_member_is_a_reversible_disable(app, client, workspaces, login_as) -> None:
+    admin_headers = await login_as(client, "admin", OLD_PASSWORD)
+    first = f"/api/v1/workspaces/{workspaces.first}"
+    removed = await client.delete(f"{first}/members/{workspaces.member}", headers=admin_headers)
+    assert removed.status_code == 200
+    assert removed.json()["data"]["enabled"] is False
+    # 移除最后一个管理员被拒绝。
+    last = await client.delete(f"{first}/members/{workspaces.administrator}", headers=admin_headers)
+    assert last.status_code == 409
+    # 恢复。
+    restored = await client.put(
+        f"{first}/members/{workspaces.member}/access",
+        json={"enabled": True},
+        headers=admin_headers,
+    )
+    assert restored.status_code == 200 and restored.json()["data"]["enabled"] is True
 
 
 async def test_self_change_keeps_existing_sessions(app, client, create_user, login_as) -> None:
@@ -134,13 +160,12 @@ async def test_self_change_keeps_existing_sessions(app, client, create_user, log
         await login_as(new_device, "member", NEW_PASSWORD)
 
 
-async def test_reset_is_workspace_scoped_and_keeps_sessions(
+async def test_admin_resets_member_password_and_keeps_sessions(
     app, client, workspaces, login_as
 ) -> None:
     headers = await login_as(client, "admin", OLD_PASSWORD)
-    first = f"/api/v1/workspaces/{workspaces.first}/members"
-    second = f"/api/v1/workspaces/{workspaces.second}/members"
-    path = f"{first}/{workspaces.local_member}/reset-password"
+    first = f"/api/v1/workspaces/{workspaces.first}"
+    path = f"{first}/members/{workspaces.member}/reset-password"
     body = {"new_password": NEW_PASSWORD}
     async with (
         AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as device,
@@ -148,30 +173,33 @@ async def test_reset_is_workspace_scoped_and_keeps_sessions(
             transport=ASGITransport(app=app), base_url="http://testserver"
         ) as second_device,
         AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as new_device,
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as other_admin,
     ):
-        member_headers = await login_as(device, "local-member", OLD_PASSWORD)
-        await login_as(second_device, "local-member", OLD_PASSWORD)
+        member_headers = await login_as(device, "member", OLD_PASSWORD)
+        await login_as(second_device, "member", OLD_PASSWORD)
+        # 普通成员不能重置任何人的口令。
         assert (await device.post(path, json=body, headers=member_headers)).status_code == 403
         assert (await client.post(path, json=body)).status_code == 403
+        # 不在本工作区的账号按不存在处理。
         unknown = await client.post(
-            f"{first}/{uuid.uuid4()}/reset-password", json=body, headers=headers
+            f"{first}/members/{uuid.uuid4()}/reset-password", json=body, headers=headers
         )
         assert unknown.status_code == 404
-        denied = await client.post(
-            f"{second}/{workspaces.shared_member}/reset-password", json=body, headers=headers
+        # 另一个工作区的成员对本工作区而言也是「不存在」，不是 403（不泄露它属于谁）。
+        outsider = await client.post(
+            f"{first}/members/{workspaces.second_member}/reset-password", json=body, headers=headers
         )
-        assert denied.status_code == 403
-        shared = await client.post(
-            f"{first}/{workspaces.shared_member}/reset-password", json=body, headers=headers
-        )
-        assert shared.status_code == 403
-        assert shared.json()["error"]["code"] == "FORBIDDEN"
-        await login_as(new_device, "shared-member", OLD_PASSWORD)
+        assert outsider.status_code == 404
+        # 别的工作区的管理员在这里没有权限。
+        other_headers = await login_as(other_admin, "second-admin", OLD_PASSWORD)
+        assert (await other_admin.post(path, json=body, headers=other_headers)).status_code == 403
+        await login_as(new_device, "member", OLD_PASSWORD)
 
         changed = await client.post(path, json=body, headers=headers)
         assert changed.status_code == 200
         assert changed.json()["data"] == {"ok": True}
+        # 已登录的设备不受影响；新登录必须用新口令。
         assert (await device.get("/api/v1/auth/me")).status_code == 200
         assert (await second_device.get("/api/v1/auth/me")).status_code == 200
-        await login_as(new_device, "local-member", OLD_PASSWORD, expected_status=401)
-        await login_as(new_device, "local-member", NEW_PASSWORD)
+        await login_as(new_device, "member", OLD_PASSWORD, expected_status=401)
+        await login_as(new_device, "member", NEW_PASSWORD)

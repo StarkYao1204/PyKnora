@@ -8,18 +8,21 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import asdict
+from datetime import UTC, datetime
 from functools import partial
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from pyknora.contracts.enums import GrantLevel
+from pyknora.contracts.enums import AuditOutcome, GenerationStatus, GrantLevel, ModelType
 from pyknora.contracts.identity import AuthContext, AuthzPort
 from pyknora.contracts.knowledge import SourceExcerpt, SourceRef
+from pyknora.contracts.models import EmbeddingMigrationPlan
 from pyknora.contracts.retrieval import (
     ConfigFingerprint,
+    EmbeddingMigrationView,
     Evidence,
     GenerationView,
     ValidationReport,
@@ -28,6 +31,7 @@ from pyknora.modules.retrieval.generation_activation import GenerationActivation
 from pyknora.modules.retrieval.generation_build import GenerationBuildService
 from pyknora.modules.retrieval.generation_snapshot import snapshot_from_active
 from pyknora.modules.retrieval.generation_validation import GenerationValidationService
+from pyknora.modules.retrieval.keyword import tokenize_keywords
 from pyknora.modules.retrieval.models import IndexGeneration
 from pyknora.modules.retrieval.settings_service import RetrievalSettingsService
 from pyknora.shared.web.dependencies import current_context, get_authz, require_admin, require_csrf
@@ -42,6 +46,7 @@ def _settings_service(request: Request) -> RetrievalSettingsService:
         request.app.state.container.session_factory,
         default_top_k=settings.retrieval_top_k,
         default_min_score=settings.retrieval_min_score,
+        default_rrf_min_score=settings.retrieval_rrf_min_score,
     )
 
 
@@ -51,6 +56,8 @@ class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=2000)
     kb_ids: list[uuid.UUID] = Field(min_length=1)
     top_k: int | None = Field(default=None, ge=1, le=50)
+    # hybrid（默认）：向量 ∪ 关键词融合；vector：仅向量一路，便于对照与回滚。
+    mode: Literal["hybrid", "vector"] = "hybrid"
 
 
 class RetrievalTraceView(BaseModel):
@@ -59,6 +66,7 @@ class RetrievalTraceView(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: str
+    recall: str = "hybrid"
     degraded_reason: str | None = None
     rrf_candidates: int = Field(ge=0)
     rerank_candidates: int = Field(ge=0)
@@ -85,19 +93,21 @@ async def authorized_search(
     """权限前置过滤的授权混合检索（FR-S1-05）。"""
     await authz.require_kbs(ctx, body.kb_ids, GrantLevel.READ)
     container = request.app.state.container
-    default_top_k, min_score = await _settings_service(request).get(ctx.workspace_id)
+    default_top_k, min_score, rrf_min_score = await _settings_service(request).get(ctx.workspace_id)
     outcome = await container.authorized_search_with_trace(
         ctx,
         body.kb_ids,
         body.query,
         top_k=body.top_k or default_top_k,
         min_score=min_score,
+        rrf_min_score=rrf_min_score,
+        mode=body.mode,
     )
     return SearchResponse(
         query=body.query,
         total=len(outcome.evidence),
         items=outcome.evidence,
-        retrieval=RetrievalTraceView(**asdict(outcome.trace)),
+        retrieval=RetrievalTraceView(recall=body.mode, **asdict(outcome.trace)),
     )
 
 
@@ -107,11 +117,15 @@ async def get_authorized_excerpt(
     request: Request,
     ctx: Annotated[AuthContext, Depends(current_context)],
     authz: Annotated[AuthzPort, Depends(get_authz)],
+    quote_hash: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None,
 ) -> SourceExcerpt:
-    """引用原文实时二次鉴权读取（撤权/删除/旧版立即拒绝）。"""
+    """引用原文实时二次鉴权读取（撤权/删除/旧版立即拒绝）。
+
+    传入 ``quote_hash`` 时复核正文未变（历史引用用它确认没有被替换）。
+    """
     await authz.require_kbs(ctx, [source_ref.kb_id], GrantLevel.READ)
     container = request.app.state.container
-    return await container.content_reader.get_excerpt(ctx, source_ref)
+    return await container.content_reader.get_excerpt(ctx, source_ref, quote_hash=quote_hash)
 
 
 class GenerationSummary(BaseModel):
@@ -191,6 +205,8 @@ class RetrievalSettingsView(BaseModel):
 
     top_k: int = Field(ge=1, le=50)
     min_score: float = Field(ge=0.0, le=1.0)
+    # 纯 RRF 模式阈值（精排未启用或降级时生效）。
+    rrf_min_score: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
 @router.get("/settings", response_model=RetrievalSettingsView)
@@ -198,9 +214,9 @@ async def get_retrieval_settings(
     request: Request,
     ctx: Annotated[AuthContext, Depends(current_context)],
 ) -> RetrievalSettingsView:
-    """获取当前工作区检索参数（top_k 与召回分数阈值 min_score）。"""
-    top_k, min_score = await _settings_service(request).get(ctx.workspace_id)
-    return RetrievalSettingsView(top_k=top_k, min_score=min_score)
+    """获取当前工作区检索参数（top_k、精排阈值 min_score、纯 RRF 阈值）。"""
+    top_k, min_score, rrf_min_score = await _settings_service(request).get(ctx.workspace_id)
+    return RetrievalSettingsView(top_k=top_k, min_score=min_score, rrf_min_score=rrf_min_score)
 
 
 @router.put(
@@ -213,11 +229,14 @@ async def update_retrieval_settings(
     request: Request,
     ctx: Annotated[AuthContext, Depends(require_admin)],
 ) -> RetrievalSettingsView:
-    """管理员配置当前工作区的检索 top_k 与召回阈值 min_score。"""
-    top_k, min_score = await _settings_service(request).set(
-        ctx.workspace_id, top_k=body.top_k, min_score=body.min_score
+    """管理员配置当前工作区的检索参数。"""
+    top_k, min_score, rrf_min_score = await _settings_service(request).set(
+        ctx.workspace_id,
+        top_k=body.top_k,
+        min_score=body.min_score,
+        rrf_min_score=body.rrf_min_score,
     )
-    return RetrievalSettingsView(top_k=top_k, min_score=min_score)
+    return RetrievalSettingsView(top_k=top_k, min_score=min_score, rrf_min_score=rrf_min_score)
 
 
 class _BuildOnlyWriter:
@@ -245,6 +264,46 @@ async def _generation_kb(
     if kb_id is None:
         raise not_found("索引代次不存在。")
     return kb_id
+
+
+def _snapshot_with_target(container: object, ctx: AuthContext, kb_id: uuid.UUID, connection):
+    """校验快照钩子：换配置时用目标配置重新嵌入样本（最多 3 条）。"""
+
+    async def read_text(source: SourceRef) -> str:
+        excerpt = await container.content_reader.get_excerpt(ctx, source)
+        return excerpt.text
+
+    async def embed_for_config(config_id: uuid.UUID, texts):
+        async with container.session_factory() as db:
+            active = (
+                await db.execute(
+                    select(IndexGeneration.config_fingerprint).where(
+                        IndexGeneration.workspace_id == ctx.workspace_id,
+                        IndexGeneration.kb_id == kb_id,
+                        IndexGeneration.status == GenerationStatus.ACTIVE,
+                    )
+                )
+            ).scalar_one_or_none()
+        from_config = config_id
+        if isinstance(active, dict) and active.get("embedding_config_id"):
+            from_config = uuid.UUID(str(active["embedding_config_id"]))
+        plan = EmbeddingMigrationPlan(
+            plan_id=uuid.uuid4(),
+            workspace_id=ctx.workspace_id,
+            from_config_id=from_config,
+            to_config_id=config_id,
+            active_version_snapshot_sha256="0" * 64,
+            created_at=datetime.now(UTC),
+        )
+        return await container.embedding_provider.embed_texts(ctx, texts, plan)
+
+    return partial(
+        snapshot_from_active,
+        connection,
+        read_text=read_text,
+        embed_for_config=embed_for_config,
+        tokenize=tokenize_keywords,
+    )
 
 
 @router.post(
@@ -282,13 +341,14 @@ async def validate_generation(
 ) -> ValidationReport:
     """四维校验候选代次：数量、隔离、引用完整性与双路样本检索。"""
     container = request.app.state.container
+    kb_id = await _generation_kb(container, ctx.workspace_id, generation_id)
     async with container.session_factory() as db:
         connection = await db.connection()
         service = GenerationValidationService(
             lambda _: connection,
             authz,
             container.content_reader,
-            partial(snapshot_from_active, connection),
+            _snapshot_with_target(container, ctx, kb_id, connection),
         )
         report = await service.validate(ctx, generation_id, connection)
         await db.commit()
@@ -315,16 +375,28 @@ async def activate_generation(
             lambda _: connection,
             authz,
             container.content_reader,
-            partial(snapshot_from_active, connection),
+            _snapshot_with_target(container, ctx, kb_id, connection),
         )
         service = GenerationActivationService(
             lambda _: connection,
             authz,
             validation,
             container.content_reader.active_scope,
+            switch_embedding=lambda workspace_id, config_id, tx: (
+                container.model_config.switch_active(
+                    workspace_id, ModelType.EMBEDDING, config_id, tx
+                )
+            ),
         )
         view = await service.activate(ctx, kb_id, generation_id, connection)
         await db.commit()
+    await container.audit.record(
+        ctx,
+        "GENERATION_ACTIVATED",
+        AuditOutcome.SUCCESS,
+        target_type="GENERATION",
+        target_id=generation_id,
+    )
     return view
 
 
@@ -355,14 +427,75 @@ async def rollback_generation(
             lambda _: connection,
             authz,
             container.content_reader,
-            partial(snapshot_from_active, connection),
+            _snapshot_with_target(container, ctx, kb_id, connection),
         )
         service = GenerationActivationService(
             lambda _: connection,
             authz,
             validation,
             container.content_reader.active_scope,
+            switch_embedding=lambda workspace_id, config_id, tx: (
+                container.model_config.switch_active(
+                    workspace_id, ModelType.EMBEDDING, config_id, tx
+                )
+            ),
         )
         view = await service.rollback(ctx, kb_id, generation_id, body.reason, connection)
         await db.commit()
+    await container.audit.record(
+        ctx,
+        "GENERATION_ROLLED_BACK",
+        AuditOutcome.SUCCESS,
+        target_type="GENERATION",
+        target_id=generation_id,
+        reason_code=None,
+    )
     return view
+
+
+class StartEmbeddingMigrationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    to_config_id: uuid.UUID
+
+
+@router.post(
+    "/knowledge-bases/{kb_id}/embedding-migrations",
+    response_model=EmbeddingMigrationView,
+    dependencies=[Depends(require_csrf)],
+)
+async def start_embedding_migration(
+    kb_id: uuid.UUID,
+    body: StartEmbeddingMigrationRequest,
+    request: Request,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+) -> EmbeddingMigrationView:
+    """发起换 Embedding 配置的索引迁移（D8）。
+
+    同一目标配置重复发起：RUNNING 幂等返回原计划；READY 复用候选代次补跑
+    （迁移期间新上传的文档据此补齐）；FAILED 新建候选代次与计划。
+    """
+    container = request.app.state.container
+    view = await container.embedding_migration.start(ctx, kb_id, body.to_config_id)
+    await container.audit.record(
+        ctx,
+        "EMBEDDING_MIGRATION_STARTED",
+        AuditOutcome.SUCCESS,
+        target_type="KNOWLEDGE_BASE",
+        target_id=kb_id,
+    )
+    return view
+
+
+@router.get(
+    "/embedding-migrations/{plan_id}",
+    response_model=EmbeddingMigrationView,
+)
+async def get_embedding_migration(
+    plan_id: uuid.UUID,
+    request: Request,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+) -> EmbeddingMigrationView:
+    """查看迁移计划与进度（已处理 / 总文档数、失败原因）。"""
+    container = request.app.state.container
+    return await container.embedding_migration.get(ctx, plan_id)

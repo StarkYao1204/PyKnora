@@ -1,27 +1,34 @@
-"""真实入库运行时（装配层）：把各方实现装进 ``TaskDeps`` 并跑一次任务。
+"""真实入库运行时（装配层）：把各方实现装进 ``TaskDeps``，并提供短事务单元跑一次任务。
 
 这里是**唯一**允许同时 import 多个业务模块实现的地方（装配层）：A 的解析/切片/
-任务编排、models 的嵌入配置与 provider、retrieval 的索引写入器与分词、以及 A 自己的
-Postgres adapter。A 的模块内部仍然只依赖 ``contracts``，不反向依赖别人实现。
+任务编排、models 的嵌入配置与 provider、retrieval 的索引写入器与分词、knowledge 的
+版本状态，以及 A 自己的 Postgres adapter。A 的模块内部仍然只依赖 ``contracts``。
 
-事务：一个 ``session_scope`` 贯穿全流程；失败时整批回滚，再用**新事务**单独登记
-FAILED 状态（否则「任务失败」这个事实也会随业务回滚一起消失）。
+事务由流水线自己分段（见 ``modules/ingestion/tasks.py`` 的模块说明）：
+领取即提交 → 慢活在事务外 → 写入与发布同事务 → 失败另起事务登记。
+本文件只负责提供「每次 ``transaction()`` 一条连接、结束即提交」的事务单元。
 """
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.orm import sessionmaker
 
-from pyknora.contracts.enums import JobStatus, ModelType
+from pyknora.contracts.enums import ModelType
 from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.ingestion import ChunkPolicy
 from pyknora.contracts.knowledge import JobPayloadV1
 from pyknora.contracts.models import EmbeddingMigrationPlan, ModelRuntime
 from pyknora.modules.ingestion.assembly import DEFAULT_POLICY
+from pyknora.modules.ingestion.chunk_store import ChunkStore
 from pyknora.modules.ingestion.chunking import TextChunker
+from pyknora.modules.ingestion.cleanup import CleanupStore
+from pyknora.modules.ingestion.ocr import RapidOcrPort
 from pyknora.modules.ingestion.parsing import MAX_FILE_BYTES, FileParser
 from pyknora.modules.ingestion.postgres import (
     PostgresGenerationResolver,
@@ -31,23 +38,36 @@ from pyknora.modules.ingestion.postgres import (
     assert_current_attempt,
     connection_for,
 )
-from pyknora.modules.ingestion.tasks import TaskDeps, TaskOutcome
-from pyknora.modules.knowledge.versioning import KnowledgeVersionJudge
+from pyknora.modules.ingestion.tasks import (
+    RETRY_BASE_DELAY_SECONDS,
+    TaskDeps,
+    TaskOutcome,
+    UnitOfWork,
+)
+from pyknora.modules.knowledge.versioning import KnowledgeVersionJudge, KnowledgeVersionStatus
 from pyknora.modules.models.adapters.model_config import ModelConfigAdapter
 from pyknora.modules.models.providers.embeddings import EmbeddingProvider
+from pyknora.modules.models.providers.recognition import VisionProvider
 from pyknora.modules.retrieval.adapters.index_write import PostgresIndexWriter
 from pyknora.modules.retrieval.keyword import tokenize_keywords
 from pyknora.settings import Settings
 from pyknora.shared.db.engine import session_scope
 from pyknora.worker.app import collect_handlers
 
+# 未注入配置时的自动重试预算（不含首次执行）；与 Settings.job_max_attempts 的默认值一致。
+_DEFAULT_AUTO_RETRY_BUDGET = 2
 
-class _IngestFailed(Exception):
-    """把流水线内部的 FAILED 结论带出主事务，触发回滚。"""
 
-    def __init__(self, outcome: TaskOutcome) -> None:
-        super().__init__(outcome.reason or "入库任务失败")
-        self.outcome = outcome
+class SessionUnitOfWork:
+    """``UnitOfWork`` 的真实实现：每个 ``transaction()`` 一条连接，结束即提交，异常即回滚。"""
+
+    def __init__(self, session_factory: sessionmaker) -> None:
+        self._session_factory = session_factory
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[AsyncConnection]:
+        async with session_scope(self._session_factory) as session:
+            yield await session.connection()
 
 
 class IngestionRuntime:
@@ -61,6 +81,8 @@ class IngestionRuntime:
         settings: Settings | None = None,
         tokenize: Any = None,
         policy: ChunkPolicy | None = None,
+        chunk_store: ChunkStore | None = None,
+        version_status: KnowledgeVersionStatus | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._tokenize = tokenize or tokenize_keywords
@@ -71,10 +93,29 @@ class IngestionRuntime:
         self._max_upload_bytes = (
             settings.max_upload_bytes if settings is not None else MAX_FILE_BYTES
         )
+        # 切片正文落 document_chunks；默认接上，引用才能定位到切片而不是整篇文档。
+        self._chunk_store = chunk_store or ChunkStore(session_factory)
+        self._version_status = version_status or KnowledgeVersionStatus()
+        self._auto_retry_budget = (
+            settings.job_max_attempts - 1 if settings is not None else _DEFAULT_AUTO_RETRY_BUDGET
+        )
+        # 退避起始时间从配置注入；未注入配置时用编排模块的默认值。
+        self._retry_base_delay = (
+            settings.job_retry_base_delay_seconds
+            if settings is not None
+            else RETRY_BASE_DELAY_SECONDS
+        )
         self._model_config = ModelConfigAdapter(session_factory, master_key, settings=settings)
+        # 识别降级：OCR 用本地 RapidOCR（单例），多模态走模型配置；未配置时在识别页报明确错误。
+        self._ocr = RapidOcrPort(
+            backend=settings.ocr_backend if settings is not None else "rapidocr",
+            min_confidence=settings.ocr_min_confidence if settings is not None else 0.0,
+        )
+        self._vision = VisionProvider(self._model_config.get_runtime)
+        self._min_valid_chars = settings.ocr_min_valid_chars if settings is not None else 20
 
     def _embedding_provider(self) -> EmbeddingProvider:
-        """真实 provider 读库里的生效 Mock 配置；装配层负责把字符串型号转成枚举。"""
+        """真实 provider 读库里的生效配置（没有则回落环境变量）；装配层负责把字符串型号转成枚举。"""
 
         async def get_runtime(
             workspace_id: UUID,
@@ -87,8 +128,8 @@ class IngestionRuntime:
 
         return EmbeddingProvider(get_runtime)
 
-    def build_deps(self, payload: JobPayloadV1, connection: Any) -> TaskDeps:
-        """所有零件注入真实实现；``connection`` 即贯穿全流程的 tx。"""
+    def build_deps(self, payload: JobPayloadV1) -> TaskDeps:
+        """所有零件注入真实实现；事务由 ``run`` 传入的事务单元按段提供。"""
         ctx = AuthContext(
             request_id=payload.request_id,
             actor_type=payload.actor_type,
@@ -97,7 +138,12 @@ class IngestionRuntime:
         )
         return TaskDeps(
             ctx=ctx,
-            parser=FileParser(self._max_upload_bytes),
+            parser=FileParser(
+                self._max_upload_bytes,
+                ocr=self._ocr,
+                vision=self._vision,
+                min_valid_chars=self._min_valid_chars,
+            ),
             chunker=TextChunker(),
             policy=self._policy,
             model_provider=self._embedding_provider(),
@@ -106,29 +152,20 @@ class IngestionRuntime:
             generation_resolver=PostgresGenerationResolver(),
             source_bytes=PostgresSourceBytes(),
             tokenize=self._tokenize,
+            version_status=self._version_status,
+            auto_retry_budget=self._auto_retry_budget,
+            retry_base_delay=self._retry_base_delay,
             version_judge=KnowledgeVersionJudge(),
             publisher=PostgresPublisher(),
+            chunk_store=self._chunk_store,
+            cleanup_store=CleanupStore(),
+            index_cleanup=PostgresIndexWriter(connection_for, assert_current_attempt),
         )
 
     async def run(self, payload: JobPayloadV1) -> TaskOutcome:
-        """跑一次入库任务：成功整体提交；失败回滚业务数据，另起事务登记 FAILED。"""
+        """跑一次入库任务；结论里的 ``retry_scheduled`` / ``next_payload`` 交给投递方处理。"""
         handler = collect_handlers().get(payload.job_type.value)
         if handler is None:
             raise LookupError(f"没有注册任务处理器：{payload.job_type.value}")
-        try:
-            async with session_scope(self._session_factory) as session:
-                connection = await session.connection()
-                deps = self.build_deps(payload, connection)
-                outcome = await handler(payload, deps, connection)
-                if outcome.status is JobStatus.FAILED:
-                    raise _IngestFailed(outcome)
-                return outcome
-        except _IngestFailed as exc:
-            await self._record_failure(payload, exc.outcome)
-            return exc.outcome
-
-    async def _record_failure(self, payload: JobPayloadV1, outcome: TaskOutcome) -> None:
-        """主事务已回滚，用独立事务只写任务状态，保证失败可观测。"""
-        async with session_scope(self._session_factory) as session:
-            connection = await session.connection()
-            await PostgresJobControl().record_failure(payload, outcome.reason, connection)
+        unit_of_work: UnitOfWork = SessionUnitOfWork(self._session_factory)
+        return await handler(payload, self.build_deps(payload), unit_of_work)

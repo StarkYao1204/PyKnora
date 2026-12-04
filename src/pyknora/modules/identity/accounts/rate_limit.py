@@ -60,10 +60,14 @@ class LoginRateLimiter:
             bucket.expires_at = now + self._window
 
         # Bound work per request and avoid locking buckets being used by other workers.
+        # ``expires_at > 0`` 排除「刚取到、还没登记过失败」的桶：它们的过期时间是初值 0，
+        # 只存在于当前事务里（例如同一次登录里的另一个限流桶），不能当成过期桶清掉。
         expired = (
             select(LoginRateBucket.client_key)
             .where(
-                LoginRateBucket.expires_at <= now, LoginRateBucket.client_key != bucket.client_key
+                LoginRateBucket.expires_at > 0,
+                LoginRateBucket.expires_at <= now,
+                LoginRateBucket.client_key != bucket.client_key,
             )
             .order_by(LoginRateBucket.expires_at)
             .limit(64)

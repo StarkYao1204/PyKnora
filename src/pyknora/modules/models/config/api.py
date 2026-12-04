@@ -188,8 +188,9 @@ async def check_model_readiness(
     return ApiResponse(
         data=ModelReadinessView(
             ready=overall_ready,
-            can_manage_all=(ctx.role == Role.WORKSPACE_ADMIN),
-            can_switch_chat=True,
+            can_manage_all=ctx.role == Role.WORKSPACE_ADMIN,
+            # 切换工作区的 CHAT 模型会影响所有成员，仅管理员可做。
+            can_switch_chat=ctx.role == Role.WORKSPACE_ADMIN,
             slots=slots,
         ),
         request_id=request_id_of(request),
@@ -215,9 +216,9 @@ async def list_chat_options(
 async def switch_chat_model(
     request: Request,
     model_config_id: uuid.UUID,
-    ctx: Annotated[AuthContext, Depends(current_context)],
+    ctx: Annotated[AuthContext, Depends(require_admin)],
     service: Annotated[ModelConfigService, Depends(get_model_config)],
 ) -> ApiResponse[ModelConfigView]:
-    """普通用户与内容贡献者仅可切换已探测通过的 CHAT 模型（EMBEDDING/RERANK 仍限管理员）。"""
+    """切换工作区生效的 CHAT 模型：仅管理员（会影响工作区全部成员）。"""
     result = await service.switch_chat(ctx, model_config_id)
     return ApiResponse(data=result, request_id=request_id_of(request))

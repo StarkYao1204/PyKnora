@@ -140,7 +140,8 @@ async def test_get_document_returns_view(doc_service) -> None:
     assert got.kb_id == kb_id
 
 
-async def test_get_document_cross_workspace_returns_404(doc_service) -> None:
+async def test_get_document_cross_workspace_is_forbidden(doc_service) -> None:
+    """跨工作区的文档是越权（403），与「同工作区他人的文档 404」区分开。"""
     ws_id = uuid.uuid4()
     kb_id = uuid.uuid4()
     ctx = make_ctx(workspace_id=ws_id)
@@ -151,7 +152,7 @@ async def test_get_document_cross_workspace_returns_404(doc_service) -> None:
     outsider = make_ctx(workspace_id=uuid.uuid4())
     with pytest.raises(DomainError) as exc:
         await doc_service.get_document(outsider, created.document_id)
-    assert exc.value.code == "NOT_FOUND"
+    assert exc.value.code == "FORBIDDEN" and exc.value.status == 403
 
 
 async def test_get_document_missing_returns_404(doc_service) -> None:
@@ -271,7 +272,8 @@ async def test_delete_document_soft_deletes(doc_service, session_factory) -> Non
     assert stored.deleted_at is not None
 
 
-async def test_delete_document_cross_workspace_404(doc_service) -> None:
+async def test_delete_document_cross_workspace_403(doc_service) -> None:
+    """跨工作区删除他人文档是越权：403，文档原样保留。"""
     ws_id = uuid.uuid4()
     kb_id = uuid.uuid4()
     ctx = make_ctx(workspace_id=ws_id)
@@ -280,4 +282,4 @@ async def test_delete_document_cross_workspace_404(doc_service) -> None:
     outsider = make_ctx(workspace_id=uuid.uuid4())
     with pytest.raises(DomainError) as exc:
         await doc_service.delete_document(outsider, doc.document_id)
-    assert exc.value.code == "NOT_FOUND"
+    assert exc.value.code == "FORBIDDEN" and exc.value.status == 403

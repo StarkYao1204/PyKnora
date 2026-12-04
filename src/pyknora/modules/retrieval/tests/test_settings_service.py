@@ -27,22 +27,24 @@ class RetrievalSettingsServiceTests(IsolatedAsyncioTestCase):
         await self.engine.dispose()
 
     async def test_missing_workspace_falls_back_to_defaults(self) -> None:
-        self.assertEqual(await self.service.get(self.workspace), (10, 0.25))
+        self.assertEqual(await self.service.get(self.workspace), (10, 0.25, 0.0))
 
     async def test_set_then_get_survives_new_session(self) -> None:
-        await self.service.set(self.workspace, top_k=7, min_score=0.4)
+        await self.service.set(self.workspace, top_k=7, min_score=0.4, rrf_min_score=0.02)
         other = RetrievalSettingsService(
             self.session_factory, default_top_k=10, default_min_score=0.25
         )
-        self.assertEqual(await other.get(self.workspace), (7, 0.4))
+        self.assertEqual(await other.get(self.workspace), (7, 0.4, 0.02))
 
     async def test_overwrite_keeps_single_row(self) -> None:
-        await self.service.set(self.workspace, top_k=5, min_score=0.1)
-        await self.service.set(self.workspace, top_k=3, min_score=0.9)
-        self.assertEqual(await self.service.get(self.workspace), (3, 0.9))
+        await self.service.set(self.workspace, top_k=5, min_score=0.1, rrf_min_score=0.0)
+        await self.service.set(self.workspace, top_k=3, min_score=0.9, rrf_min_score=0.03)
+        self.assertEqual(await self.service.get(self.workspace), (3, 0.9, 0.03))
 
     async def test_rejects_out_of_range(self) -> None:
         with self.assertRaises(DomainError):
-            await self.service.set(self.workspace, top_k=0, min_score=0.1)
+            await self.service.set(self.workspace, top_k=0, min_score=0.1, rrf_min_score=0.0)
         with self.assertRaises(DomainError):
-            await self.service.set(self.workspace, top_k=5, min_score=1.2)
+            await self.service.set(self.workspace, top_k=5, min_score=1.2, rrf_min_score=0.0)
+        with self.assertRaises(DomainError):
+            await self.service.set(self.workspace, top_k=5, min_score=0.1, rrf_min_score=1.5)

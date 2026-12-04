@@ -96,6 +96,23 @@ class CancelSignal(Protocol):
 
 
 @runtime_checkable
+class AuditPort(Protocol):
+    """审计写入端口：模块侧只依赖本协议，实现由装配层注入且尽力而为。"""
+
+    def record(
+        self,
+        ctx: AuthContext,
+        action: str,
+        outcome: AuditOutcome,
+        *,
+        target_type: str,
+        target_id: uuid.UUID | None = None,
+        run_id: uuid.UUID | None = None,
+        reason_code: str | None = None,
+    ) -> Awaitable[None]: ...
+
+
+@runtime_checkable
 class RunPort(Protocol):
     def start(self, spec: RunStartSpec, tx: object | None = None) -> Awaitable[RunView]: ...
 

@@ -10,6 +10,7 @@ from sqlalchemy import (
     JSON,
     Boolean,
     CheckConstraint,
+    DateTime,
     ForeignKeyConstraint,
     Index,
     String,
@@ -33,7 +34,8 @@ class QaConversation(Base):
     actor_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     kb_ids: Mapped[list[Any]] = mapped_column(JSON, nullable=False)
     title: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(nullable=False)
+    # 与迁移 0312 的 TIMESTAMP WITH TIME ZONE 保持一致（asyncpg 不接受裸列收到带时区值）。
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class QaMessage(Base):
@@ -46,6 +48,10 @@ class QaMessage(Base):
         ),
         UniqueConstraint("run_id", name="uq_qa_messages_run_id"),
         CheckConstraint("role IN ('USER', 'ASSISTANT')", name="ck_qa_messages_role"),
+        CheckConstraint(
+            "answer_kind IN ('ANSWER', 'REFUSAL', 'PARTIAL', 'NONE')",
+            name="ck_qa_messages_answer_kind",
+        ),
         Index(
             "ix_qa_messages_conversation_created",
             "workspace_id",
@@ -62,5 +68,9 @@ class QaMessage(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     citations: Mapped[list[Any]] = mapped_column(JSON, nullable=False, default=list)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="RUNNING")
+    # 回答类型：ANSWER / REFUSAL / PARTIAL / NONE。
+    answer_kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="ANSWER", server_default="ANSWER"
+    )
     cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    created_at: Mapped[datetime] = mapped_column(nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

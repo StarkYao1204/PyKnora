@@ -1,8 +1,7 @@
-"""workspace / members / kb_access 读写。
+"""workspace / workspace_members 读写。
 
-kb_id 跨域只存 ID 不建外键（见 models.KbAccess）；库归属校验由调用方经
-KnowledgeScopePort 完成，仓库层不做。分页统一 keyset（created_at + 主键键
-降序），cursor 用不透明 base64url 编码。
+成员表的一个账号最多一行（user_id 唯一）：一个账号只属于一个工作区。
+分页统一 keyset（created_at + 主键键降序），cursor 用不透明 base64url 编码。
 """
 
 from __future__ import annotations
@@ -10,12 +9,12 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pyknora.contracts.enums import Role
 from pyknora.modules.identity.accounts.models import User
-from pyknora.modules.identity.tenancy.models import KbAccess, Workspace, WorkspaceMember
+from pyknora.modules.identity.tenancy.models import Workspace, WorkspaceMember
 from pyknora.shared.web.pagination import decode_cursor, encode_cursor
 
 
@@ -47,7 +46,11 @@ class WorkspaceRepository:
         return workspace
 
     async def list_by_member_page(
-        self, session: AsyncSession, user_id: uuid.UUID, limit: int, cursor: str | None
+        self,
+        session: AsyncSession,
+        user_id: uuid.UUID,
+        limit: int,
+        cursor: str | None,
     ) -> tuple[list[tuple[WorkspaceMember, Workspace]], str | None]:
         q = (
             select(WorkspaceMember, Workspace)
@@ -92,10 +95,6 @@ class MemberRepository:
         await session.flush()
         return member
 
-    async def delete(self, session: AsyncSession, member: WorkspaceMember) -> None:
-        await session.delete(member)
-        await session.flush()
-
     async def count_admins(self, session: AsyncSession, workspace_id: uuid.UUID) -> int:
         result = await session.execute(
             select(func.count())
@@ -107,14 +106,6 @@ class MemberRepository:
             )
         )
         return result.scalar_one()
-
-    async def has_other_workspace(
-        self, session: AsyncSession, workspace_id: uuid.UUID, user_id: uuid.UUID
-    ) -> bool:
-        membership = select(WorkspaceMember.user_id).where(
-            WorkspaceMember.user_id == user_id, WorkspaceMember.workspace_id != workspace_id
-        )
-        return bool(await session.scalar(select(membership.exists())))
 
     async def list_page(
         self,
@@ -148,60 +139,4 @@ class MemberRepository:
             rows = rows[:limit]
             last_member, _ = rows[-1]
             next_cursor = encode_keyset(last_member.created_at, last_member.user_id)
-        return rows, next_cursor
-
-
-class KbAccessRepository:
-    async def get(
-        self,
-        session: AsyncSession,
-        workspace_id: uuid.UUID,
-        kb_id: uuid.UUID,
-        user_id: uuid.UUID,
-    ) -> KbAccess | None:
-        return await session.get(KbAccess, (workspace_id, kb_id, user_id))
-
-    async def add(self, session: AsyncSession, grant: KbAccess) -> KbAccess:
-        session.add(grant)
-        await session.flush()
-        return grant
-
-    async def delete(self, session: AsyncSession, grant: KbAccess) -> None:
-        await session.delete(grant)
-        await session.flush()
-
-    async def delete_for_user(
-        self, session: AsyncSession, workspace_id: uuid.UUID, user_id: uuid.UUID
-    ) -> None:
-        await session.execute(
-            delete(KbAccess).where(
-                KbAccess.workspace_id == workspace_id,
-                KbAccess.user_id == user_id,
-            )
-        )
-
-    async def list_page(
-        self,
-        session: AsyncSession,
-        workspace_id: uuid.UUID,
-        kb_id: uuid.UUID,
-        limit: int,
-        cursor: str | None,
-    ) -> tuple[list[KbAccess], str | None]:
-        q = select(KbAccess).where(KbAccess.workspace_id == workspace_id, KbAccess.kb_id == kb_id)
-        if cursor:
-            c_dt, c_uid = decode_keyset(cursor)
-            q = q.where(
-                or_(
-                    KbAccess.created_at < c_dt,
-                    and_(KbAccess.created_at == c_dt, KbAccess.user_id < c_uid),
-                )
-            )
-        q = q.order_by(KbAccess.created_at.desc(), KbAccess.user_id.desc()).limit(limit + 1)
-        rows = list((await session.execute(q)).scalars())
-        next_cursor = None
-        if len(rows) > limit:
-            rows = rows[:limit]
-            last = rows[-1]
-            next_cursor = encode_keyset(last.created_at, last.user_id)
         return rows, next_cursor

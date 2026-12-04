@@ -17,6 +17,7 @@ _SETTINGS = table(
     column("workspace_id", Uuid),
     column("top_k", Integer),
     column("min_score", Float),
+    column("rrf_min_score", Float),
 )
 
 
@@ -26,15 +27,18 @@ async def read_workspace_settings(
     *,
     default_top_k: int,
     default_min_score: float,
-) -> tuple[int, float]:
+    default_rrf_min_score: float = 0.0,
+) -> tuple[int, float, float]:
     async with session_factory() as db:
         row = (
             await db.execute(
-                select(_SETTINGS.c.top_k, _SETTINGS.c.min_score).where(
-                    _SETTINGS.c.workspace_id == workspace_id
-                )
+                select(
+                    _SETTINGS.c.top_k,
+                    _SETTINGS.c.min_score,
+                    _SETTINGS.c.rrf_min_score,
+                ).where(_SETTINGS.c.workspace_id == workspace_id)
             )
         ).one_or_none()
     if row is None:
-        return default_top_k, default_min_score
-    return int(row[0]), float(row[1])
+        return default_top_k, default_min_score, default_rrf_min_score
+    return int(row[0]), float(row[1]), float(row[2])

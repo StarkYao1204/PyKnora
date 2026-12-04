@@ -1,19 +1,24 @@
-"""投递端口测试：内联队列语义、容器兜底解析、DSN 前缀剥离。"""
+"""投递端口测试：内联队列语义、显式开关、Celery 投递成功与失败、任务名契约。"""
 
 from __future__ import annotations
 
 import uuid
 from typing import Any
 
+import pytest
+
 from pyknora.contracts.enums import ActorType, JobType
+from pyknora.contracts.errors import DomainError, ErrorCode
 from pyknora.contracts.knowledge import JobPayloadV1
 from pyknora.modules.ingestion.queue import (
-    INGEST_TASK_NAME,
+    JOB_TASK_NAME,
+    SWEEP_TASK_NAME,
+    CeleryQueue,
     InlineQueue,
     TaskQueue,
-    psycopg_conninfo,
     resolve_queue,
 )
+from pyknora.settings import Settings
 
 
 def _payload() -> JobPayloadV1:
@@ -43,8 +48,21 @@ class _FakeRuntime:
         return "done"
 
 
+class _FakeCelery:
+    """记录 send_task 调用的 Celery 替身；``fail`` 时模拟 broker 不可用。"""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.sent: list[dict[str, Any]] = []
+
+    def send_task(self, name: str, args: Any = None, task_id: str | None = None) -> None:
+        if self.fail:
+            raise ConnectionError("redis 连接被拒")
+        self.sent.append({"name": name, "args": args, "task_id": task_id})
+
+
 async def test_inline_queue_executes_immediately() -> None:
-    """内联队列：投递即在当前进程执行，行为与改造前的同步调用一致。"""
+    """内联队列：投递即在当前进程执行（测试与本地开发用）。"""
     runtime = _FakeRuntime()
     queue = InlineQueue(runtime)
     payload = _payload()
@@ -56,42 +74,58 @@ def test_inline_queue_satisfies_protocol() -> None:
     assert isinstance(InlineQueue(_FakeRuntime()), TaskQueue)
 
 
-def test_resolve_queue_falls_back_when_container_unwired() -> None:
-    """容器没接 ingestion_queue 时退回内联执行。
+async def test_celery_queue_sends_by_task_name_with_deterministic_id() -> None:
+    """投递只认任务名；任务 ID 固定为 job-{job_id}，便于按任务号检索与重试。"""
+    celery = _FakeCelery()
+    payload = _payload()
+    await CeleryQueue(celery).enqueue(payload)
+    assert celery.sent == [
+        {
+            "name": JOB_TASK_NAME,
+            "args": [payload.model_dump(mode="json")],
+            "task_id": f"job-{payload.job_id}",
+        }
+    ]
 
-    这是"不依赖组员"的关键：A 的改动能在 container.py 接线前独立运行。
-    """
+
+async def test_celery_queue_converts_broker_failure_to_retryable_503() -> None:
+    """broker 任何故障都收敛成 QUEUE_UNAVAILABLE（503，可重试），不把原始异常抛给接口。"""
+    with pytest.raises(DomainError) as exc_info:
+        await CeleryQueue(_FakeCelery(fail=True)).enqueue(_payload())
+    error = exc_info.value
+    assert error.code == ErrorCode.QUEUE_UNAVAILABLE.value
+    assert error.status == 503
+    assert error.retryable is True
+
+
+def test_queue_mode_rejects_unknown_value() -> None:
+    """拼错的队列模式在配置校验阶段就失败，而不是运行时静默兜底。"""
+    with pytest.raises(ValueError):
+        Settings(_env_file=None, ingest_queue="Celery")
+
+
+def test_resolve_queue_requires_wired_container() -> None:
+    """容器没有队列时直接报错：生产上「以为异步其实同步」必须暴露出来。"""
 
     class _UnwiredContainer:
         ingestion = _FakeRuntime()
 
-    queue = resolve_queue(_UnwiredContainer())
-    assert isinstance(queue, InlineQueue)
+    with pytest.raises(RuntimeError, match="ingestion_queue"):
+        resolve_queue(_UnwiredContainer())
 
 
 def test_resolve_queue_prefers_container_queue() -> None:
-    """组长接线后，容器里的队列优先（不会被内联实现顶掉）。"""
-
     class _WiredContainer:
         ingestion_queue = _FakeRuntime()
         ingestion = _FakeRuntime()
 
-    queue = resolve_queue(_WiredContainer())
-    assert queue is _WiredContainer.ingestion_queue
+    assert resolve_queue(_WiredContainer()) is _WiredContainer.ingestion_queue
 
 
-def test_psycopg_conninfo_strips_asyncpg_dialect() -> None:
-    """SQLAlchemy 的 +asyncpg 方言标记必须剥掉，否则 psycopg 报非法连接参数。"""
-    dsn = "postgresql+asyncpg://pyknora:pyknora@localhost:5432/pyknora"
-    assert psycopg_conninfo(dsn) == "postgresql://pyknora:pyknora@localhost:5432/pyknora"
-    # 已经是 psycopg 格式时保持原样。
-    plain = "postgresql://user:pwd@db:5432/app"
-    assert psycopg_conninfo(plain) == plain
-
-
-def test_ingest_task_name_is_stable() -> None:
+def test_task_names_are_stable() -> None:
     """任务名是投递与注册两侧的唯一契约，改动会导致运行时 task not found。"""
-    assert INGEST_TASK_NAME == "pyknora.ingest_file"
+    assert JOB_TASK_NAME == "pyknora.run_job"
+    assert SWEEP_TASK_NAME == "pyknora.sweep_stuck_jobs"
 
 
 def test_queue_protocol_shape() -> None:

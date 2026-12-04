@@ -1,4 +1,4 @@
-"""users/auth_sessions 读写与会话令牌摘要。
+"""users / auth_sessions 读写与会话令牌摘要。
 
 会话令牌只在 Cookie 存原始值，库中存 SHA-256 摘要（token_hash 列 64 宽）。
 角色随请求重查，不落在会话行里，见 models.AuthSession。
@@ -10,9 +10,10 @@ import hashlib
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pyknora.contracts.enums import UserStatus
 from pyknora.modules.identity.accounts.models import AuthSession, User
 
 
@@ -22,7 +23,7 @@ def hash_session_token(token: str) -> str:
 
 
 def normalize_username(username: str) -> str:
-    """规范化用户名键：去除首尾空白并小写（02 §2.3 规范化唯一）。"""
+    """规范化用户名键：去除首尾空白并小写（规范唯一）。"""
     return username.strip().lower()
 
 
@@ -62,6 +63,12 @@ class UserRepository:
         await session.flush()
         return user
 
+    async def list_by_status(self, session: AsyncSession, status: UserStatus) -> list[User]:
+        result = await session.execute(
+            select(User).where(User.status == status.value).order_by(User.created_at.asc())
+        )
+        return list(result.scalars().all())
+
 
 class AuthSessionRepository:
     async def get_by_token_hash(self, session: AsyncSession, token_hash: str) -> AuthSession | None:
@@ -74,3 +81,16 @@ class AuthSessionRepository:
         session.add(auth_session)
         await session.flush()
         return auth_session
+
+    async def count_active(self, session: AsyncSession, user_id: uuid.UUID, now: datetime) -> int:
+        """该账号当前有效的会话数（调试与限流诊断用）。"""
+        result = await session.execute(
+            select(func.count())
+            .select_from(AuthSession)
+            .where(
+                AuthSession.user_id == user_id,
+                AuthSession.revoked_at.is_(None),
+                AuthSession.expires_at > now,
+            )
+        )
+        return int(result.scalar_one())

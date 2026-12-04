@@ -64,6 +64,66 @@ _DELETE = """
     SELECT count(*) FROM deleted
 """
 
+# 删除清理（D7）：只回收「目标已软删」的索引条目；分批删，重复执行安全。
+_DELETE_DOCUMENT_SCOPE = text("""
+    WITH doomed AS (
+        SELECT se2.chunk_id FROM search_entries se2
+         WHERE se2.workspace_id = :workspace_id AND se2.kb_id = :kb_id
+           AND se2.document_id = :document_id
+         LIMIT :limit
+    ), deleted AS (
+        DELETE FROM search_entries se USING doomed
+         WHERE se.workspace_id = :workspace_id AND se.kb_id = :kb_id
+           AND se.document_id = :document_id
+           AND se.chunk_id = doomed.chunk_id
+           AND EXISTS (
+               SELECT 1 FROM documents d
+                WHERE d.document_id = se.document_id AND d.workspace_id = se.workspace_id
+                  AND d.deleted_at IS NOT NULL)
+        RETURNING 1
+    )
+    SELECT count(*) FROM deleted
+""")
+
+_DELETE_KB_SCOPE = text("""
+    WITH doomed AS (
+        SELECT se2.chunk_id FROM search_entries se2
+         WHERE se2.workspace_id = :workspace_id AND se2.kb_id = :kb_id
+         LIMIT :limit
+    ), deleted AS (
+        DELETE FROM search_entries se USING doomed
+         WHERE se.workspace_id = :workspace_id AND se.kb_id = :kb_id
+           AND se.chunk_id = doomed.chunk_id
+           AND EXISTS (
+               SELECT 1 FROM knowledge_bases k
+                WHERE k.kb_id = se.kb_id AND k.workspace_id = se.workspace_id
+                  AND k.deleted_at IS NOT NULL)
+        RETURNING 1
+    )
+    SELECT count(*) FROM deleted
+""")
+
+
+async def delete_scope_entries(
+    connection: AsyncConnection,
+    *,
+    workspace_id: UUID,
+    kb_id: UUID,
+    document_id: UUID | None,
+    batch_size: int,
+) -> int:
+    """按文档（``document_id`` 非空）或整库分批删除索引条目，返回本次删除行数。"""
+    statement = _DELETE_DOCUMENT_SCOPE if document_id is not None else _DELETE_KB_SCOPE
+    parameters: dict[str, object] = {
+        "workspace_id": workspace_id,
+        "kb_id": kb_id,
+        "limit": batch_size,
+    }
+    if document_id is not None:
+        parameters["document_id"] = document_id
+    result = await connection.execute(statement, parameters)
+    return result.scalar_one()
+
 
 async def upsert_entries(
     connection: AsyncConnection, generation_id: UUID, entries: Sequence[SearchEntry]

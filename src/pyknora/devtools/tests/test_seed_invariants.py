@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from uuid import uuid4
 
 import pytest
 
@@ -27,16 +28,45 @@ def test_tenant_seed_dataset_invariants_and_idempotency() -> None:
     second = seed_into_fake_authz(dataset, authz)
     assert first == second
     assert first.workspace_count == 2
-    assert first.revoked_grant_count >= 1
+    assert first.membership_count == len(dataset.memberships)
+    assert first.disabled_membership_count >= 1
     assert "TestPassword" not in first.model_dump_json()
 
 
-def test_tenant_seed_validator_rejects_broken_cross_tenant_grant() -> None:
+def test_tenant_seed_validator_rejects_user_in_two_workspaces() -> None:
+    """一个账号只属一个工作区：同一 user_id 出现在两个工作区的成员表里即非法。"""
     dataset = load_tenant_seed_dataset()
-    ws_b = dataset.workspace_by_key("tenant_b").workspace_id
-    broken_grant = dataset.kb_grants[0].model_copy(update={"workspace_id": ws_b})
-    broken = dataset.model_copy(update={"kb_grants": (broken_grant, *dataset.kb_grants[1:])})
-    with pytest.raises(ValueError, match="crosses tenant boundary"):
+    ws_a = dataset.workspace_by_key("workspace_a").workspace_id
+    ws_b = dataset.workspace_by_key("workspace_b").workspace_id
+    bob = dataset.user_by_key("bob_user_a").user_id
+    extra = dataset.memberships[0].model_copy(update={"workspace_id": ws_b, "user_id": bob})
+    broken = dataset.model_copy(update={"memberships": (*dataset.memberships, extra)})
+    assert ws_a != ws_b
+    with pytest.raises(ValueError, match="more than one workspace"):
+        validate_tenant_seed_invariants(broken)
+
+
+def test_tenant_seed_validator_rejects_workspace_without_enabled_admin() -> None:
+    dataset = load_tenant_seed_dataset()
+    demoted = dataset.memberships[0].model_copy(update={"role": "USER"})
+    broken = dataset.model_copy(update={"memberships": (demoted, *dataset.memberships[1:])})
+    with pytest.raises(ValueError, match="needs an enabled admin"):
+        validate_tenant_seed_invariants(broken)
+
+
+def test_tenant_seed_validator_rejects_missing_disabled_membership_sample() -> None:
+    dataset = load_tenant_seed_dataset()
+    enabled_all = tuple(m.model_copy(update={"enabled": True}) for m in dataset.memberships)
+    broken = dataset.model_copy(update={"memberships": enabled_all})
+    with pytest.raises(ValueError, match="disabled membership"):
+        validate_tenant_seed_invariants(broken)
+
+
+def test_tenant_seed_validator_rejects_kb_outside_seed_workspaces() -> None:
+    dataset = load_tenant_seed_dataset()
+    foreign_kb = dataset.initial_kbs[0].model_copy(update={"workspace_id": uuid4()})
+    broken = dataset.model_copy(update={"initial_kbs": (foreign_kb, *dataset.initial_kbs[1:])})
+    with pytest.raises(ValueError, match="unknown workspace_id"):
         validate_tenant_seed_invariants(broken)
 
 

@@ -1,36 +1,33 @@
-"""HTTP request models for workspace member administration."""
+"""HTTP 入参模型：管理员建号、成员启停、重置口令。"""
 
-from typing import Annotated
-
-from pydantic import BaseModel, BeforeValidator, Field, StrictBool, StringConstraints
+from pydantic import BaseModel, ConfigDict, StrictBool
 
 from pyknora.contracts.enums import Role
 from pyknora.contracts.identity import MemberView
-from pyknora.modules.identity.accounts.repository import normalize_username
-from pyknora.modules.identity.accounts.schemas import NewPassword
-
-
-def _normalize_if_string(value: object) -> object:
-    return normalize_username(value) if isinstance(value, str) else value
+from pyknora.modules.identity.accounts.schemas import DisplayName, NewPassword, Username
 
 
 class CreateWorkspaceUserInput(BaseModel):
-    username: Annotated[
-        str, Field(min_length=1, max_length=255), BeforeValidator(_normalize_if_string)
-    ]
-    display_name: (
-        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
-        | None
-    ) = None
+    """管理员直接在工作区里建一个账号（无需审核，建好即可登录）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    username: Username
+    display_name: DisplayName = None
     password: NewPassword
     role: Role
 
 
 class MemberAccessInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # 严格布尔："false" 这样的字符串不能被悄悄转成 True。
     enabled: StrictBool
 
 
 class ResetPasswordInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     new_password: NewPassword
 
 

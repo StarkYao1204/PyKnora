@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pyknora.modules.qa.models import QaConversation, QaMessage
@@ -69,6 +69,7 @@ async def add_message(
     run_id: uuid.UUID | None = None,
     citations: list | None = None,
     status: str = "COMPLETED",
+    answer_kind: str = "ANSWER",
 ) -> QaMessage:
     message = QaMessage(
         message_id=uuid.uuid4(),
@@ -79,6 +80,7 @@ async def add_message(
         content=content,
         citations=citations or [],
         status=status,
+        answer_kind=answer_kind,
         created_at=datetime.now(UTC),
     )
     db.add(message)
@@ -125,6 +127,7 @@ async def finish_run(
     status: str,
     content: str,
     citations: list | None = None,
+    answer_kind: str | None = None,
 ) -> None:
     message = (
         await db.execute(
@@ -139,6 +142,18 @@ async def finish_run(
         return
     message.status = status
     message.content = content
+    if answer_kind is not None:
+        message.answer_kind = answer_kind
     if citations is not None:
         message.citations = citations
     await db.flush()
+
+
+async def fail_running_messages(db: AsyncSession) -> int:
+    """启动崩溃恢复：把遗留的 RUNNING 助手消息收敛为 FAILED（Q17 A）。"""
+    result = await db.execute(
+        update(QaMessage)
+        .where(QaMessage.role == "ASSISTANT", QaMessage.status == "RUNNING")
+        .values(status="FAILED")
+    )
+    return result.rowcount or 0

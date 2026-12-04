@@ -56,6 +56,17 @@ class FakeModelConfigPort:
     def register_migration_plan(self, plan: EmbeddingMigrationPlan) -> None:
         self._plans[plan.plan_id] = plan
 
+    async def switch_active(
+        self,
+        workspace_id: UUID,
+        model_type: ModelType,
+        model_config_id: UUID,
+        tx: object,
+    ) -> None:
+        """同事务切换的 Fake：忽略 tx，直接复用内存里的启用逻辑。"""
+        del tx
+        self.activate_config(workspace_id, model_type, model_config_id)
+
     def get_active_config_id(self, workspace_id: UUID, model_type: ModelType) -> UUID | None:
         return self._active.get((workspace_id, model_type))
 

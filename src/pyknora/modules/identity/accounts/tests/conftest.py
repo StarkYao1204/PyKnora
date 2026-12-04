@@ -16,6 +16,8 @@ from pyknora.app.error_handlers import register_error_handlers
 from pyknora.app.routers import api_router
 from pyknora.modules.identity.accounts import models as identity_models  # noqa: F401
 from pyknora.modules.identity.accounts.models import User
+from pyknora.modules.identity.accounts.rate_limit import LoginRateLimiter
+from pyknora.modules.identity.accounts.registration import RegistrationService
 from pyknora.modules.identity.accounts.repository import normalize_username
 from pyknora.modules.identity.accounts.service import IdentityService
 from pyknora.modules.identity.adapters.authz import AuthzAdapter
@@ -24,6 +26,8 @@ from pyknora.settings import Settings
 from pyknora.shared.db.base import Base
 from pyknora.shared.security.passwords import hash_password
 from pyknora.shared.web.request_context import REQUEST_ID_HEADER, resolve_request_id
+
+ADMIN_CODE = "test-admin-code"
 
 
 @pytest.fixture
@@ -68,16 +72,31 @@ def create_user(session_factory):
 
 @pytest.fixture
 def app(session_factory):
-    settings = Settings(app_env="test", session_cookie_secure=False)
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        session_cookie_secure=False,
+        admin_register_code=ADMIN_CODE,
+    )
     authz = AuthzAdapter(session_factory)
+    identity = IdentityService(session_factory, settings.session_ttl_seconds)
     application = FastAPI()
     application.state.settings = settings
     application.state.session_factory = session_factory
     application.state.container = types.SimpleNamespace(
         session_factory=session_factory,
-        identity=IdentityService(session_factory, settings.session_ttl_seconds),
+        identity=identity,
         authz=authz,
-        tenancy=TenancyService(session_factory, authz),
+        tenancy=TenancyService(session_factory),
+        registration=RegistrationService(
+            session_factory,
+            identity,
+            rate_limiter=LoginRateLimiter(
+                max_failures=settings.register_rate_limit_max,
+                window_seconds=settings.register_rate_limit_window_seconds,
+                cooldown_seconds=settings.register_rate_limit_cooldown_seconds,
+            ),
+        ),
     )
     register_error_handlers(application)
     application.include_router(api_router)

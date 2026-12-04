@@ -13,21 +13,22 @@
 
 | 测试 | 校验 |
 | --- | --- |
-| `test_sse_event_order.py` | `run.started` → `answer.delta`* → `answer.citation`* → (`run.error`?) → `run.finished`；终态唯一（qa 模块实现后启用） |
-| `test_job_payload.py` | `JobPayloadV1{schema_version:1,...}` 字段与幂等键必填 |
+| `test_sse_event_order.py` | `meta → delta… → citations → done|error`；终态唯一，citations 不含正文 |
+| `test_job_payload.py` | `JobPayloadV1{schema_version:1,...}` 字段、任务类型与幂等键必填 |
 
-## 3. 场景（架构 §11.1 测试矩阵）
+## 3. 场景
 
-| 场景 | 重点 | 状态 |
+| 场景 | 重点 | 外部依赖 |
 | --- | --- | --- |
-| `s01_tenant_isolation` | 同人跨租户不同角色；跨租户 403；撤权即时生效；运行/审计隔离 | **已落地**（进程内 SQLite + ASGI） |
-| s02 文件入库与发布 | 30MB 边界、五格式、覆盖、重试、级联删除 | 待 knowledge/ingestion |
-| s03 OCR 降级与复核 | 初检/降级/复核路径、空白页、旧版保留 | 待 ingestion |
-| s04 URL 合规导入 | 白名单、robots、SSRF、去重 | 待 ingestion |
-| s05 混合问答与引用 | 检索、拒答、引用定位、冲突并列 | 待 qa |
-| s06 取消与限额 | 1 秒停更、后台取消、终态、审计 | 待 qa + runtime |
-| s07 模型配置隔离 | 双租户三类探测、维度、凭据隔离 | 待 models 补齐 |
-| s08 迁移与评测门禁 | WeKnora 迁移、七项门槛 | 待 migration/evaluation |
+| `s01_tenant_isolation` | 单工作区、两角色、跨租户 403、归属过滤、运行/审计隔离 | 无（SQLite + ASGI） |
+| `s02_ingest_pipeline` | 上传/幂等/两段事务/重试/巡检/归属与引用 | 真实 PG；部分真实 Celery |
+| `s03_queue_chain` | API 只投递、独立 Worker、broker 宕机 503 | 真实 PG + Redis + Worker |
+| `s04_qa_trust` | 运行记录、审计、引用脱敏与撤权、RRF 门控、vector 模式 | 真实 PG |
+| `s05_cleanup` | 删文档/删库后的分批清理与幂等 | 真实 PG |
+| `s06_embedding_migration` | 规划→重建→补跑→校验→激活切配置→回滚 | 真实 PG |
+| `s07_recognition` | 扫描 PDF/图片识别、阈值降级、`.doc` 415 | 真实 PG |
+| `s08_e2e` | 端到端九步（注册→配模型→建库→上传→轮询→检索→问答） | 真实 PG + Redis + Worker |
+| `s09_authz_regression` | 越权回归（端口层 + 真实 HTTP 层） | 无（Fake + ASGI）；另有 PG 用例 |
 | `s09_authz_regression` | 越权回归专项 AUTH-01~12（授权判定 + 检索/引用 Fake 层） | **已落地**（11 passed, 1 skip；HTTP 层 M2、AUTH-12 M3） |
 
 ## 4. 运行

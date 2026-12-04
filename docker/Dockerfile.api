@@ -9,8 +9,11 @@ RUN pip install --no-cache-dir uv
 
 COPY pyproject.toml README.md ./
 COPY src ./src
+COPY alembic.ini ./
+COPY migrations ./migrations
 # 安装依赖并安装本包本身（此前 -r 只装依赖，镜像里没有 pyknora，启动必失败）
 RUN uv pip install --system .
 
 EXPOSE 8000
+# 迁移默认不在这里执行：HTTPS 形态先 make migrate；局域网形态由 compose 覆盖 command 启动时自动迁移。
 CMD ["uvicorn", "pyknora.app.main:app", "--host", "0.0.0.0", "--port", "8000"]

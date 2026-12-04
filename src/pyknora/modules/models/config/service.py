@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
 
 from pyknora.contracts.common import Page
-from pyknora.contracts.enums import ModelConfigStatus, ModelType, Role
+from pyknora.contracts.enums import AuditOutcome, ModelConfigStatus, ModelType, Role
 from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.models import (
     ModelConfigInput,
@@ -27,6 +27,7 @@ from pyknora.contracts.models import (
     ModelRuntime,
     ProbeResult,
 )
+from pyknora.contracts.runtime import AuditPort
 from pyknora.modules.models.config.crypto import encrypt_api_key
 from pyknora.modules.models.config.models import ModelConfig
 from pyknora.modules.models.config.probe import ModelProbe
@@ -45,11 +46,24 @@ class ModelConfigService:
         master_key: bytes,
         key_version: int,
         probe: ProbePort | None = None,
+        audit: AuditPort | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._master_key = master_key
         self._key_version = key_version
         self._probe = probe or ModelProbe()
+        self._repo = ModelConfigRepository()
+        self._audit = audit
+
+    async def _audit_config(self, ctx: AuthContext, action: str, config_id: uuid.UUID) -> None:
+        if self._audit is None:
+            return
+        try:
+            await self._audit.record(
+                ctx, action, AuditOutcome.SUCCESS, target_type="MODEL_CONFIG", target_id=config_id
+            )
+        except Exception:  # noqa: BLE001 - 审计是旁路
+            pass
         self._repo = ModelConfigRepository()
 
     @asynccontextmanager
@@ -218,12 +232,16 @@ class ModelConfigService:
         self, ctx: AuthContext, model_type: ModelType, model_config_id: uuid.UUID
     ) -> ModelConfigView:
         self._require_admin(ctx)
-        return await self._activate(ctx.workspace_id, model_type, model_config_id)
+        view = await self._activate(ctx.workspace_id, model_type, model_config_id)
+        await self._audit_config(ctx, "MODEL_CONFIG_ACTIVATED", model_config_id)
+        return view
 
     async def switch_chat(self, ctx: AuthContext, model_config_id: uuid.UUID) -> ModelConfigView:
-        if ctx.role is None:
-            raise forbidden()
-        return await self._activate(ctx.workspace_id, ModelType.CHAT, model_config_id)
+        """切换工作区生效的 CHAT 模型：仅管理员（会影响工作区全部成员）。"""
+        self._require_admin(ctx)
+        view = await self._activate(ctx.workspace_id, ModelType.CHAT, model_config_id)
+        await self._audit_config(ctx, "CHAT_MODEL_SWITCHED", model_config_id)
+        return view
 
     async def _activate(
         self, workspace_id: uuid.UUID, model_type: ModelType, model_config_id: uuid.UUID

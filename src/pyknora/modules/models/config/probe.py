@@ -27,7 +27,7 @@ def _request(runtime: ModelRuntime) -> tuple[httpx.URL, dict]:
     if runtime.model_type == ModelType.EMBEDDING and provider in _OPENAI_COMPATIBLE:
         suffix, body = "/embeddings", {"model": model, "input": ["probe"]}
         compatible_paths = (suffix,)
-    elif runtime.model_type == ModelType.CHAT and provider in _CHAT:
+    elif runtime.model_type in (ModelType.CHAT, ModelType.VISION) and (provider in _CHAT):
         suffix = "/chat/completions"
         compatible_paths = (suffix,)
         body = {
@@ -47,7 +47,7 @@ def _request(runtime: ModelRuntime) -> tuple[httpx.URL, dict]:
     if url.scheme not in {"http", "https"} or not url.host or url.userinfo or url.fragment:
         raise ValueError("Invalid model endpoint")
     path = url.path.rstrip("/")
-    if runtime.model_type == ModelType.CHAT and path.endswith(suffix):
+    if runtime.model_type in (ModelType.CHAT, ModelType.VISION) and path.endswith(suffix):
         raise ValueError("The chat provider requires a base URL")
     if runtime.model_type == ModelType.RERANK and "/services/rerank/" in path:
         raise ValueError("Use the DashScope compatible endpoint")
@@ -131,7 +131,7 @@ class ModelProbe:
             dimension = None
             if runtime.model_type == ModelType.EMBEDDING:
                 dimension = _embedding_dimension(payload)
-            elif runtime.model_type == ModelType.CHAT:
+            elif runtime.model_type in (ModelType.CHAT, ModelType.VISION):
                 _check_chat(payload)
             else:
                 _check_rerank(payload)

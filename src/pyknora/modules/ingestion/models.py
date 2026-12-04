@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import (
     JSON,
     DateTime,
+    Index,
     Integer,
     LargeBinary,
     String,
@@ -28,10 +29,17 @@ from pyknora.shared.db.base import Base
 
 
 class IngestJob(Base):
-    """一次入库/清理任务；idempotency_key 唯一，防重复投递。"""
+    """一次入库/清理任务；idempotency_key 唯一，防重复投递。
+
+    重试口径：``expected_attempt_no`` 是下一次执行应携带的尝试号（每次重排 +1）；
+    ``auto_retries`` 只统计自动重试，手动重试会把它清零、重新给一份预算。
+    """
 
     __tablename__ = "ingest_jobs"
-    __table_args__ = (UniqueConstraint("idempotency_key", name="uq_ingest_jobs_idempotency"),)
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_ingest_jobs_idempotency"),
+        Index("ix_ingest_jobs_status_updated", "status", "updated_at"),
+    )
 
     job_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
@@ -45,9 +53,15 @@ class IngestJob(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    # 每个阶段提交时刷新；巡检据此区分「慢」与「卡死」。
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 排队等待重试时的最早执行时间；None 表示不需要等待。
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error_class: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    auto_retries: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
 
 
 class JobAttempt(Base):
@@ -63,6 +77,8 @@ class JobAttempt(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     current_stage: Mapped[str | None] = mapped_column(String(32), nullable=True)
     failure: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    # 本次尝试失败的类别：TRANSIENT / PERMANENT / STUCK / TIMEOUT / QUEUE_UNAVAILABLE。
+    error_class: Mapped[str | None] = mapped_column(String(32), nullable=True)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

@@ -101,3 +101,73 @@ def test_to_source_ref_is_stable(ref: VersionRef, ctx: AuthContext) -> None:
 
 def test_namespace_is_fixed() -> None:
     assert NS == UUID("9c4f2a1e-7b3d-4f60-9a2c-1d5e8f7b6a43")
+
+
+def _ctx() -> AuthContext:
+    return AuthContext(
+        request_id=uuid4(),
+        actor_type=ActorType.USER,
+        actor_id=uuid4(),
+        workspace_id=uuid4(),
+    )
+
+
+def _parsed(text: str) -> ParsedContent:
+    return ParsedContent(text=text, source_type=SourceType.FILE, line_count=len(text.splitlines()))
+
+
+# ── 字符预算：不让一整篇文档落进一个切片 ──────────────────────────────────
+
+
+def _policy(max_chars: int = 800) -> ChunkPolicy:
+    return ChunkPolicy(chunk_size=400, chunk_overlap=0, strategy="LINES", max_chars=max_chars)
+
+
+def _many_lines(count: int, chars: int = 60) -> str:
+    return "\n".join(f"第{index}条 规程内容" + "细" * chars for index in range(count))
+
+
+async def test_char_budget_splits_long_documents() -> None:
+    """按行数永远切不开的长文档，按字符预算被切成多片，每片不超过预算。"""
+    chunks = await TextChunker().chunk(_ctx(), _parsed(_many_lines(200)), _policy())
+    assert len(chunks) > 10
+    assert all(len(chunk.text) <= 800 for chunk in chunks)
+    assert [chunk.chunk_no for chunk in chunks] == list(range(len(chunks)))
+    # 行号锚点单调递增，且相邻切片有重叠。
+    assert all(a.line_end < b.line_end for a, b in zip(chunks, chunks[1:], strict=False))
+    assert any(b.line_start <= a.line_end for a, b in zip(chunks, chunks[1:], strict=False))
+
+
+async def test_single_long_paragraph_is_split_at_sentence_ends() -> None:
+    """DOCX / HTML 常常一段就是一行：超长行按字符切，优先在句末标点处断开。"""
+    paragraph = "".join(
+        f"这是第{index}句，说明设备编号 EQ-{index:03d} 的保养周期。" for index in range(300)
+    )
+    assert "\n" not in paragraph and len(paragraph) > 5000
+    chunks = await TextChunker().chunk(_ctx(), _parsed(paragraph), _policy())
+    assert len(chunks) >= 8
+    assert all(len(chunk.text) <= 800 for chunk in chunks)
+    # 每一片都以句号收尾（最后一片除外），而不是把一句话切成两半。
+    assert all(chunk.text.endswith("。") for chunk in chunks[:-1])
+    # 同一行被切成多片：行号相同。
+    assert {chunk.line_start for chunk in chunks} == {1}
+
+
+async def test_no_budget_keeps_pure_line_behaviour() -> None:
+    """max_chars = 0：完全按行切，与改造前一致（兼容旧数据与既有测试）。"""
+    policy = ChunkPolicy(chunk_size=2, chunk_overlap=0, strategy="LINES")
+    chunks = await TextChunker().chunk(_ctx(), _parsed("一\n二\n三\n四"), policy)
+    assert [chunk.text for chunk in chunks] == ["一\n二", "三\n四"]
+
+
+async def test_default_policy_uses_character_budget() -> None:
+    from pyknora.modules.ingestion.assembly import (
+        DEFAULT_CHUNK_CHARS,
+        DEFAULT_CHUNK_OVERLAP_CHARS,
+        DEFAULT_POLICY,
+    )
+
+    assert DEFAULT_POLICY.max_chars == DEFAULT_CHUNK_CHARS == 800
+    assert DEFAULT_CHUNK_OVERLAP_CHARS == 100
+    chunks = await TextChunker().chunk(_ctx(), _parsed(_many_lines(120)), DEFAULT_POLICY)
+    assert len(chunks) > 5 and all(len(chunk.text) <= 800 for chunk in chunks)

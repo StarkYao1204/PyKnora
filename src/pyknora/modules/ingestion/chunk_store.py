@@ -19,12 +19,12 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, insert, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
 
 from pyknora.contracts.ingestion import ParsedContent, ParsedPage, TextChunk
-from pyknora.contracts.knowledge import SourceLocator, VersionRef
+from pyknora.contracts.knowledge import SourceLocator, SourceRef, VersionRef
 
 from .chunking import to_source_ref
 from .models import DocumentChunk
@@ -41,6 +41,14 @@ class ChunkRecord:
     chunk_id: uuid.UUID
     text: str
     locator: SourceLocator
+
+
+@dataclass(frozen=True)
+class ActiveChunk:
+    """索引迁移读取的生效切片：带完整引用与正文。"""
+
+    ref: SourceRef
+    text: str
 
 
 def page_no_of(pages: list[ParsedPage], offset: int) -> int | None:
@@ -199,3 +207,46 @@ class ChunkStore:
                 )
                 for row in rows
             ]
+
+    async def list_active_chunks(
+        self, workspace_id: uuid.UUID, kb_id: uuid.UUID
+    ) -> list[ActiveChunk]:
+        """列出知识库当前生效版本的全部切片，供换 Embedding 配置时重建索引。
+
+        只读取 ``deleted_at IS NULL`` 且版本等于 ``active_version_id`` 的文档，
+        与检索侧的生效口径一致；跨工作区不返回任何行。
+        """
+        async with self._session_factory() as db:
+            rows = (
+                (
+                    await db.execute(
+                        text(
+                            "SELECT c.workspace_id, c.kb_id, c.document_id, c.version_id, "
+                            "       c.chunk_id, c.text "
+                            "  FROM document_chunks c "
+                            "  JOIN documents d "
+                            "    ON d.document_id = c.document_id "
+                            "   AND d.workspace_id = c.workspace_id "
+                            " WHERE c.workspace_id = :ws AND c.kb_id = :kb "
+                            "   AND d.deleted_at IS NULL AND d.active_version_id = c.version_id "
+                            " ORDER BY c.document_id, c.chunk_no"
+                        ),
+                        {"ws": workspace_id, "kb": kb_id},
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        return [
+            ActiveChunk(
+                ref=SourceRef(
+                    workspace_id=row["workspace_id"],
+                    kb_id=row["kb_id"],
+                    document_id=row["document_id"],
+                    version_id=row["version_id"],
+                    chunk_id=row["chunk_id"],
+                ),
+                text=row["text"],
+            )
+            for row in rows
+        ]

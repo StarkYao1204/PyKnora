@@ -1,4 +1,14 @@
-"""HTTP authorization checks against the assembled FastAPI application."""
+"""HTTP authorization checks against the assembled FastAPI application.
+
+真实应用（路由、Cookie 会话、CSRF、鉴权、知识库 / 文档 / 上传 / 检索 / 引用服务）+ 临时 SQLite。
+权限模型：「管理员 / 用户」两角色 + 文档归属；一个账号只属一个工作区。
+
+- 检索用例用固定的召回候选替换向量召回，其余（权限检查、候选过滤、原文读取）都是真实代码；
+- 上传用例把队列换成只记录不执行的替身：只验证「谁能上传、任务记在谁名下」，
+  入库流水线本身见 s02 / s03 的真实 PG 用例。
+"""
+
+from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
@@ -13,11 +23,11 @@ from sqlalchemy import Column, MetaData, Table, Uuid
 from pyknora.app import container as app_container
 from pyknora.app.main import create_app
 from pyknora.contracts.enums import GenerationStatus, Role
-from pyknora.contracts.knowledge import SourceRef
+from pyknora.contracts.knowledge import JobPayloadV1, SourceRef
 from pyknora.contracts.models import EmbeddingBatch
 from pyknora.contracts.retrieval import ConfigFingerprint
 from pyknora.modules.identity.accounts.models import User
-from pyknora.modules.identity.tenancy.models import KbAccess, Workspace, WorkspaceMember
+from pyknora.modules.identity.tenancy.models import Workspace, WorkspaceMember
 from pyknora.modules.ingestion.models import SourceBlob
 from pyknora.modules.knowledge.models import Document, DocumentVersion, KnowledgeBase
 from pyknora.modules.retrieval.fusion import IndexHit, SourceKey
@@ -27,6 +37,8 @@ from pyknora.shared.db.base import Base
 from pyknora.shared.security.passwords import hash_password
 
 PASSWORD = "test-password-for-s09"
+# 环境变量兜底的 Embedding 配置：上传受理时自动建代次需要它。
+EMBEDDING_MODEL = "mock-embedding-s09"
 MODEL_DRAFT = {
     "provider": "mock",
     "endpoint": "https://models.example.invalid/v1",
@@ -39,10 +51,21 @@ MODEL_DRAFT = {
 @dataclass(frozen=True)
 class HttpEnv:
     app: object
-    local: SourceRef
-    foreign: SourceRef
-    contributor: uuid.UUID
+    local: SourceRef  # alice 上传到本地库的文档
+    foreign: SourceRef  # 另一个工作区里的文档
+    owner: uuid.UUID  # alice：USER，Local 文档的上传者
+    other_user: uuid.UUID  # bob：USER，自己没有任何文档
     old_generation: uuid.UUID
+
+
+class _CapturingQueue:
+    """只记录投递、不执行。"""
+
+    def __init__(self) -> None:
+        self.payloads: list[JobPayloadV1] = []
+
+    async def enqueue(self, payload: JobPayloadV1) -> None:
+        self.payloads.append(payload)
 
 
 def _source() -> SourceRef:
@@ -55,6 +78,12 @@ def _source() -> SourceRef:
     )
 
 
+def _env_embedding_config_id(workspace_id: uuid.UUID) -> uuid.UUID:
+    """与环境变量兜底的 Embedding 配置 ID 保持一致（见 ModelConfigAdapter._from_env）。"""
+    key = f"pyknora/env-model/{workspace_id}/EMBEDDING/{EMBEDDING_MODEL}"
+    return uuid.uuid5(uuid.NAMESPACE_URL, key)
+
+
 @pytest.fixture
 async def http_env(tmp_path):
     app = create_app(
@@ -63,21 +92,26 @@ async def http_env(tmp_path):
             app_env="test",
             database_url=f"sqlite+aiosqlite:///{(tmp_path / 's09.db').as_posix()}",
             session_cookie_secure=False,
+            ingest_queue="inline",
+            embedding_provider="mock",
+            embedding_model=EMBEDDING_MODEL,
         )
     )
     local, foreign = _source(), _source()
-    administrator, contributor, reader = [uuid.uuid4() for _ in range(3)]
+    administrator, owner, other_user, foreign_admin = [uuid.uuid4() for _ in range(4)]
     old_generation, active_generation = uuid.uuid4(), uuid.uuid4()
     password_hash = hash_password(PASSWORD)
     async with app.router.lifespan_context(app):
         async with app.state.engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
-            # SQLite stores only the index columns used by the rollback SQL in this scenario.
+            # SQLite stores only the index columns used by the rollback SQL and the
+            # pre-generation check against legacy index entries in this scenario.
             entries = Table(
                 "search_entries",
                 MetaData(),
                 *(Column(field, Uuid(), nullable=False) for field in SourceKey._fields),
                 Column("generation_id", Uuid(), nullable=False),
+                Column("embedding_config_id", Uuid(), nullable=True),
             )
             await connection.run_sync(entries.create)
 
@@ -86,11 +120,15 @@ async def http_env(tmp_path):
                 User(user_id=user_id, username=name, display_name=name, password_hash=password_hash)
                 for user_id, name in (
                     (administrator, "administrator"),
-                    (contributor, "contributor"),
-                    (reader, "reader"),
+                    (owner, "alice"),
+                    (other_user, "bob"),
+                    (foreign_admin, "foreign-admin"),
                 )
             )
-            for source, title in ((local, "Local"), (foreign, "Foreign")):
+            for source, title, owner_id in (
+                (local, "Local", owner),
+                (foreign, "Foreign", foreign_admin),
+            ):
                 session.add(Workspace(workspace_id=source.workspace_id, name=title))
                 session.add(
                     KnowledgeBase(kb_id=source.kb_id, workspace_id=source.workspace_id, name=title)
@@ -104,6 +142,7 @@ async def http_env(tmp_path):
                         title=title,
                         source_type="upload",
                         active_version_id=source.version_id,
+                        owner_user_id=owner_id,
                     )
                 )
                 session.add(SourceBlob(**refs, content=title.encode(), content_sha256="a" * 64))
@@ -118,29 +157,21 @@ async def http_env(tmp_path):
                         content_sha256="a" * 64,
                     )
                 )
-            for user_id, role in (
-                (administrator, Role.WORKSPACE_ADMIN),
-                (contributor, Role.CONTRIBUTOR),
-                (reader, Role.KNOWLEDGE_USER),
+            # 一个账号只属一个工作区：A 是「管理员 + 两位用户」，B 只有它自己的管理员。
+            for user_id, workspace_id, role in (
+                (administrator, local.workspace_id, Role.WORKSPACE_ADMIN),
+                (owner, local.workspace_id, Role.USER),
+                (other_user, local.workspace_id, Role.USER),
+                (foreign_admin, foreign.workspace_id, Role.WORKSPACE_ADMIN),
             ):
                 session.add(
-                    WorkspaceMember(
-                        workspace_id=local.workspace_id, user_id=user_id, role=role.value
-                    )
-                )
-            for user_id in (contributor, reader):
-                session.add(
-                    KbAccess(
-                        workspace_id=local.workspace_id,
-                        kb_id=local.kb_id,
-                        user_id=user_id,
-                        level="WRITE",
-                    )
+                    WorkspaceMember(workspace_id=workspace_id, user_id=user_id, role=role.value)
                 )
             fingerprint = ConfigFingerprint(
                 chunk_size=50,
                 chunk_overlap=10,
-                embedding_config_id=uuid.uuid4(),
+                # 与环境变量兜底的 Embedding 配置一致：之后往这个库上传才能复用生效代次。
+                embedding_config_id=_env_embedding_config_id(local.workspace_id),
                 preprocessing_version="v1",
                 fingerprint_sha256="b" * 64,
             )
@@ -166,7 +197,7 @@ async def http_env(tmp_path):
                     local.model_dump() | {"generation_id": active_generation},
                 ],
             )
-        yield HttpEnv(app, local, foreign, contributor, old_generation)
+        yield HttpEnv(app, local, foreign, owner, other_user, old_generation)
 
 
 def _client(env: HttpEnv) -> AsyncClient:
@@ -192,6 +223,10 @@ def _kb(source: SourceRef) -> str:
     return f"{_workspace(source)}/knowledge-bases/{source.kb_id}"
 
 
+def _upload_url(source: SourceRef, kb_id: uuid.UUID) -> str:
+    return f"{_workspace(source)}/knowledge-bases/{kb_id}/documents/upload"
+
+
 async def _search(client: AsyncClient, scope: SourceRef, *kb_ids: uuid.UUID):
     return await client.post(
         f"{_workspace(scope)}/retrieval/search",
@@ -205,48 +240,108 @@ async def _excerpt(client: AsyncClient, scope: SourceRef, source: SourceRef):
     )
 
 
-async def test_auth01_to_auth05_and_auth08_to_auth09_http(http_env) -> None:
+async def _upload(
+    client: AsyncClient, url: str, headers: dict[str, str], content: bytes = b"Content"
+):
+    return await client.post(url, files={"file": ("policy.txt", content)}, headers=headers)
+
+
+async def test_auth01_to_auth05_and_auth08_to_auth09_http(http_env, monkeypatch) -> None:
     local, foreign = http_env.local, http_env.foreign
-    async with _client(http_env) as client:
+    queue = _CapturingQueue()
+    monkeypatch.setattr(http_env.app.state.container, "ingestion_queue", queue)
+    async with (
+        _client(http_env) as client,
+        _client(http_env) as alice,
+        _client(http_env) as admin,
+    ):
+        # AUTH-01：未登录 → 401
         assert (await client.get(f"{_workspace(local)}/knowledge-bases")).status_code == 401
-        headers = await _login(client, "reader")
-        for path in (f"{_workspace(foreign)}/knowledge-bases", _kb(foreign)):
+        headers = await _login(client, "bob")
+        # AUTH-03 / 04：别的工作区对本账号而言不可达——列表、详情、成员一律 403。
+        for path in (
+            f"{_workspace(foreign)}/knowledge-bases",
+            f"{_workspace(foreign)}/knowledge-bases/{foreign.kb_id}",
+            f"{_workspace(foreign)}/members",
+        ):
             assert (await client.get(path)).status_code == 403
+        # 知识库：别的工作区的 → 403（跨工作区）；不存在的 → 404。两条规则要分得开。
         assert (
             await client.get(f"{_workspace(local)}/knowledge-bases/{foreign.kb_id}")
+        ).status_code == 403
+        assert (
+            await client.get(f"{_workspace(local)}/knowledge-bases/{uuid.uuid4()}")
         ).status_code == 404
-        assert (await client.get(f"{_workspace(local)}/knowledge-bases")).json()[0]["kb_id"] == str(
-            local.kb_id
-        )
+        # 知识库列表全员可见；「我的工作区」只有自己那一个。
+        listed = (await client.get(f"{_workspace(local)}/knowledge-bases")).json()
+        assert [item["kb_id"] for item in listed] == [str(local.kb_id)]
+        mine = (await client.get("/api/v1/workspaces")).json()["data"]["items"]
+        assert [item["workspace_id"] for item in mine] == [str(local.workspace_id)]
+        assert mine[0]["role"] == "USER"
+        # AUTH-05：改库仅管理员——本库 403，别的工作区的库也 403。
         edit = {"name": "Should not change"}
-        assert (await client.patch(_kb(foreign), json=edit, headers=headers)).status_code == 403
+        assert (
+            await client.patch(f"{_kb(foreign)}", json=edit, headers=headers)
+        ).status_code == 403
         assert (await client.patch(_kb(local), json=edit, headers=headers)).status_code == 403
+        # AUTH-02：请求体里夹带角色字段无法变更权限（请求体严格校验，多余字段 422）。
         supplied_role = await client.patch(
-            _kb(local),
-            json=edit | {"role": "WORKSPACE_ADMIN"},
-            headers=headers,
+            _kb(local), json=edit | {"role": "WORKSPACE_ADMIN"}, headers=headers
         )
         assert supplied_role.status_code == 422
-        denied_upload = await client.post(
-            f"{_kb(local)}/documents/upload",
-            files={"file": ("policy.txt", b"Content")},
+        # AUTH-09：建库、删库、成员管理仅管理员。
+        created = await client.post(
+            f"{_workspace(local)}/knowledge-bases",
+            json={"name": "Should not exist"},
             headers=headers,
         )
-        assert denied_upload.status_code == 403
-        headers = await _login(client, "contributor")
-        assert (await client.delete(_kb(local), headers=headers)).status_code == 403
+        assert created.status_code == 403
+        delete = {"confirm": True}
+        assert (
+            await client.request("DELETE", _kb(local), params=delete, headers=headers)
+        ).status_code == 403
+        assert (await client.get(f"{_workspace(local)}/members")).status_code == 403
         assert (await client.get(_kb(local))).json()["name"] == "Local"
+
+        # AUTH-08：普通用户可上传——往别的工作区的库上传是越权（403），往不存在的库上传是 404。
+        denied_upload = await _upload(client, _upload_url(local, foreign.kb_id), headers)
+        assert denied_upload.status_code == 403
+        assert (await _upload(client, _upload_url(local, uuid.uuid4()), headers)).status_code == 404
+        # 往本工作区的任意库上传：201，任务记在上传者名下。
+        accepted = await _upload(client, _upload_url(local, local.kb_id), headers, b"Bob policy")
+        assert accepted.status_code == 201, accepted.text
+        body = accepted.json()
+        assert body["job_status"] == "QUEUED" and body["verdict"] == "NEW"
+        assert [payload.actor_id for payload in queue.payloads] == [http_env.other_user]
+        assert str(queue.payloads[0].document_id) == body["document_id"]
+        # 文档归上传者所有：bob 只看得到自己上传的文档。
+        documents = (await client.get(f"{_kb(local)}/documents")).json()
+        assert [(item["title"], item["owner_user_id"]) for item in documents] == [
+            ("policy.txt", str(http_env.other_user))
+        ]
+        # 任务对其他用户不可见（404）；管理员与发起者可见（GET 不需要 CSRF 头）。
+        job = f"{_workspace(local)}/ingestion-jobs/{body['job_id']}"
+        await _login(alice, "alice")
+        assert (await alice.get(job)).status_code == 404
+        assert (await client.get(job)).status_code == 200
+        await _login(admin, "administrator")
+        assert (await admin.get(job)).status_code == 200
+        # 发起者不能借任务状态读取别人的文档；别人也不能读他上传的文档。
+        assert (await alice.get(f"{_kb(local)}/documents/{body['document_id']}")).status_code == 404
+        assert (await client.get(f"{_kb(local)}/documents/{local.document_id}")).status_code == 404
+        assert (await admin.get(f"{_kb(local)}/documents/{body['document_id']}")).status_code == 200
 
 
 async def test_auth06_to_auth07_and_auth10_to_auth12_http(http_env, monkeypatch) -> None:
     local, foreign = http_env.local, http_env.foreign
+    seen_scopes: list[frozenset] = []
 
     class TestRecall:
         def __init__(self, *_args, **_kwargs):
             pass
 
         async def __call__(self, scope, _query, _batch):
-            assert scope.active_version_ids == {local.version_id}
+            seen_scopes.append(frozenset(scope.active_version_ids))
             return [
                 IndexHit(SourceKey(**foreign.model_dump()), "keyword", 1.0),
                 IndexHit(SourceKey(**local.model_dump()), "keyword", 0.8),
@@ -269,57 +364,84 @@ async def test_auth06_to_auth07_and_auth10_to_auth12_http(http_env, monkeypatch)
 
     async with (
         _client(http_env) as admin,
-        _client(http_env) as reader,
-        _client(http_env) as contributor,
+        _client(http_env) as alice,
+        _client(http_env) as bob,
     ):
         admin_headers = await _login(admin, "administrator")
-        await _login(reader, "reader")
-        contributor_headers = await _login(contributor, "contributor")
-        result = await _search(reader, local, local.kb_id)
+        alice_headers = await _login(alice, "alice")
+        await _login(bob, "bob")
+
+        # AUTH-06：检索范围 = 授权库 ∩ 本人的生效文档版本；其他候选一律被滤掉。
+        result = await _search(alice, local, local.kb_id)
         assert result.status_code == 200
         assert [item["ref"] for item in result.json()["items"]] == [local.model_dump(mode="json")]
-        assert (await _search(reader, local, local.kb_id, foreign.kb_id)).status_code == 403
-        assert (await _excerpt(reader, local, foreign)).status_code == 403
-        assert (await _excerpt(reader, local, local)).json()["text"] == "Local"
-        assert (await _excerpt(contributor, local, local)).status_code == 200
+        assert seen_scopes == [frozenset({local.version_id})]
+        # 一批里混进别的工作区的库：整批 403（跨工作区）；混进不存在的库才是 404。
+        assert (await _search(alice, local, local.kb_id, foreign.kb_id)).status_code == 403
+        assert (await _search(alice, local, local.kb_id, uuid.uuid4())).status_code == 404
+        assert (await _search(alice, foreign, foreign.kb_id)).status_code == 403
+        # 同工作区的另一位用户：没有任何文档，生效版本集合为空——请求在召回之前就短路返回，
+        # 别人的切片根本不会进入候选。
+        calls_before = len(seen_scopes)
+        bob_search = await _search(bob, local, local.kb_id)
+        assert bob_search.status_code == 200 and bob_search.json()["items"] == []
+        assert bob_search.json()["retrieval"]["degraded_reason"] == "NO_SCOPE"
+        assert len(seen_scopes) == calls_before
 
-        revoked = await admin.delete(
-            f"{_kb(local)}/grants/{http_env.contributor}", headers=admin_headers
-        )
-        assert revoked.status_code == 200
-        assert (await _search(contributor, local, local.kb_id)).status_code == 403
-        assert (await _excerpt(contributor, local, local)).status_code == 403
+        # AUTH-07：跨工作区引用 → 403；同工作区但不是本人的文档 → 404。
+        assert (await _excerpt(alice, local, foreign)).status_code == 403
+        assert (await _excerpt(alice, local, local)).json()["text"] == "Local"
+        assert (await _excerpt(bob, local, local)).status_code == 404
 
+        # AUTH-10：移除成员后，同一个会话的搜索与引用请求立即 403。
+        members = f"{_workspace(local)}/members/{http_env.other_user}"
+        removed = await admin.delete(members, headers=admin_headers)
+        assert removed.status_code == 200 and removed.json()["data"]["enabled"] is False
+        assert (await _search(bob, local, local.kb_id)).status_code == 403
+        assert (await _excerpt(bob, local, local)).status_code == 403
+
+        # AUTH-11：删除文档后，旧引用失效 → 410 VERSION_UNAVAILABLE（引用还在，内容已不在）。
         deleted = await admin.delete(
             f"{_kb(local)}/documents/{local.document_id}", headers=admin_headers
         )
-        assert deleted.status_code == 200
-        after_delete = await _excerpt(reader, local, local)
-        assert after_delete.status_code in {404, 410}
+        assert deleted.status_code == 200, deleted.text
+        stale = await _excerpt(alice, local, local)
+        assert stale.status_code == 410 and stale.json()["error"]["code"] == "VERSION_UNAVAILABLE"
+        # 文档本身按不存在处理（404）。
+        assert (await alice.get(f"{_kb(local)}/documents/{local.document_id}")).status_code == 404
+        after_delete = await _search(alice, local, local.kb_id)
+        assert after_delete.status_code == 200 and after_delete.json()["items"] == []
 
+        # AUTH-12：普通用户不能回滚；管理员回滚后，已删除的文档与已移除的成员都不恢复。
         rollback = f"{_workspace(local)}/retrieval/generations/{http_env.old_generation}/rollback"
-        body = {"reason": "Recheck retired index against current permissions"}
+        rollback_body = {"reason": "Recheck retired index against current permissions"}
         assert (
-            await contributor.post(rollback, json=body, headers=contributor_headers)
+            await alice.post(rollback, json=rollback_body, headers=alice_headers)
         ).status_code == 403
-        restored = await admin.post(rollback, json=body, headers=admin_headers)
+        restored = await admin.post(rollback, json=rollback_body, headers=admin_headers)
         assert restored.status_code == 200, restored.text
         assert restored.json()["status"] == "ACTIVE"
-        after_rollback = await _search(reader, local, local.kb_id)
+        after_rollback = await _search(alice, local, local.kb_id)
         assert after_rollback.status_code == 200 and after_rollback.json()["items"] == []
-        assert (await _excerpt(reader, local, local)).status_code in {404, 410}
-        assert (await _search(contributor, local, local.kb_id)).status_code == 403
-        assert (await _excerpt(contributor, local, local)).status_code == 403
+        assert (await _excerpt(alice, local, local)).status_code == 410
+        assert (await _search(bob, local, local.kb_id)).status_code == 403
+        assert (await _excerpt(bob, local, local)).status_code == 403
+
+        # AUTH-10（续）：恢复成员后立刻可以再次访问。
+        access = f"{_workspace(local)}/members/{http_env.other_user}/access"
+        enabled = await admin.put(access, json={"enabled": True}, headers=admin_headers)
+        assert enabled.status_code == 200 and enabled.json()["data"]["enabled"] is True
+        assert (await _search(bob, local, local.kb_id)).status_code == 200
 
 
-@pytest.mark.parametrize("role", ["reader", "contributor"])
-async def test_only_chat_selection_is_available_to_non_admins(http_env, role) -> None:
+@pytest.mark.parametrize("member_name", ["alice", "bob"])
+async def test_chat_model_is_switched_by_admins_only(http_env, member_name) -> None:
     workspace = _workspace(http_env.local)
     configs = f"{workspace}/model-configs"
     retrieval_settings = f"{workspace}/retrieval/settings"
     async with _client(http_env) as admin, _client(http_env) as member:
         admin_headers = await _login(admin, "administrator")
-        member_headers = await _login(member, role)
+        member_headers = await _login(member, member_name)
         draft_ids = {}
         for kind in ("CHAT", "EMBEDDING", "RERANK"):
             created = await admin.post(
@@ -332,6 +454,7 @@ async def test_only_chat_selection_is_available_to_non_admins(http_env, role) ->
         assert (
             await admin.post(f"{configs}/CHAT/versions/{selectable}/probe", headers=admin_headers)
         ).status_code == 200
+        # 普通用户看得到可选项，但就绪状态里明确写着不能切换。
         options = (await member.get(f"{configs}/CHAT/options")).json()["data"]["items"]
         assert options == [
             {
@@ -341,8 +464,14 @@ async def test_only_chat_selection_is_available_to_non_admins(http_env, role) ->
                 "active": False,
             }
         ]
+        readiness = (await member.get(f"{configs}/readiness")).json()["data"]
+        assert readiness["can_manage_all"] is False and readiness["can_switch_chat"] is False
+        # 切换工作区的 CHAT 模型会影响全体成员：仅管理员。
         switched = await member.post(f"{configs}/CHAT/switch/{selectable}", headers=member_headers)
-        assert switched.status_code == 200 and switched.json()["data"]["status"] == "ACTIVE"
+        assert switched.status_code == 403
+        assert (
+            await admin.post(f"{configs}/CHAT/switch/{selectable}", headers=admin_headers)
+        ).status_code == 200
         assert (await member.get(f"{configs}/CHAT/options")).json()["data"]["items"][0]["active"]
         for kind in ("EMBEDDING", "RERANK"):
             versions = f"{configs}/{kind}/versions"
@@ -352,17 +481,13 @@ async def test_only_chat_selection_is_available_to_non_admins(http_env, role) ->
                 ("DELETE", version, None),
                 ("POST", f"{version}/probe", None),
                 ("POST", f"{version}/activation", None),
+                ("POST", f"{configs}/CHAT/switch/{draft_ids[kind]}", None),
             )
             for method, url, payload in requests:
                 assert (
                     await member.request(method, url, json=payload, headers=member_headers)
                 ).status_code == 403
             assert (await member.get(versions)).status_code == 403
-            assert (
-                await member.post(
-                    f"{configs}/CHAT/switch/{draft_ids[kind]}", headers=member_headers
-                )
-            ).status_code == 404
             assert (await admin.get(version)).json()["data"]["status"] == "DRAFT"
         settings_before = (await admin.get(retrieval_settings)).json()
         denied_settings = await member.put(

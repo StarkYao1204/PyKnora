@@ -1,4 +1,4 @@
-"""tenancy 切片夹具：SQLite 内存库、AuthzAdapter、TenancyService 与双租户种子。"""
+"""tenancy 切片夹具：SQLite 内存库、AuthzAdapter、TenancyService 与两角色种子。"""
 
 from __future__ import annotations
 
@@ -39,29 +39,26 @@ def authz(session_factory):
 
 
 @pytest.fixture
-def tenancy(session_factory, authz):
-    return TenancyService(session_factory, authz)
+def tenancy(session_factory):
+    return TenancyService(session_factory)
 
 
 @pytest.fixture
 def seed(session_factory):
-    """建单租户三角色（ADM/CON/USE），返回 (adm, con, use, ws_id, kb_id)。"""
+    """建一个工作区（一位管理员 + 一位普通用户），返回 (adm, usr, ws_id)。"""
 
-    async def _seed() -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID]:
+    async def _seed() -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
         ws_id = uuid.uuid4()
-        kb_id = uuid.uuid4()
         adm = uuid.uuid4()
-        con = uuid.uuid4()
-        use = uuid.uuid4()
+        usr = uuid.uuid4()
         async with session_factory() as session:
-            for uid, name in [(adm, "adm"), (con, "con"), (use, "use")]:
+            for uid, name in [(adm, "adm"), (usr, "usr")]:
                 session.add(User(user_id=uid, username=name, display_name=name, password_hash="x"))
             session.add(Workspace(workspace_id=ws_id, name="ws"))
             session.add(WorkspaceMember(workspace_id=ws_id, user_id=adm, role="WORKSPACE_ADMIN"))
-            session.add(WorkspaceMember(workspace_id=ws_id, user_id=con, role="CONTRIBUTOR"))
-            session.add(WorkspaceMember(workspace_id=ws_id, user_id=use, role="KNOWLEDGE_USER"))
+            session.add(WorkspaceMember(workspace_id=ws_id, user_id=usr, role="USER"))
             await session.commit()
-        return adm, con, use, ws_id, kb_id
+        return adm, usr, ws_id
 
     return _seed
 

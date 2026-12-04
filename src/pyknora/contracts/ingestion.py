@@ -6,13 +6,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from typing import Literal, Protocol, Self, runtime_checkable
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
-from pyknora.contracts.enums import IngestStage, JobStatus, SourceType
+from pyknora.contracts.common import Time
+from pyknora.contracts.enums import IngestStage, JobStatus, RecognitionSource, SourceType
 from pyknora.contracts.identity import AuthContext
 
 
@@ -24,6 +25,8 @@ class ParsedPage(BaseModel):
     page_no: StrictInt = Field(ge=1)
     text: str
     char_start: StrictInt = Field(ge=0)
+    # 该页正文来源：原生文字层 / OCR / 多模态；TXT/MD 等无页结构时为 None。
+    recognition: RecognitionSource | None = None
 
 
 class ParsedContent(BaseModel):
@@ -38,7 +41,7 @@ class ParsedContent(BaseModel):
 
 
 class UploadAcceptedResponse(BaseModel):
-    """202 Accepted：异步入库受理响应（幂等命中 SKIPPED 时 job_id 为 None）。"""
+    """异步入库受理响应：新任务 201（job_status = QUEUED）；幂等命中 200（SKIPPED，job_id 为 None）。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -51,7 +54,11 @@ class UploadAcceptedResponse(BaseModel):
 
 
 class JobStatusView(BaseModel):
-    """GET /ingestion-jobs/{job_id}：异步入库任务状态与当前阶段。"""
+    """GET /ingestion-jobs/{job_id}：入库任务状态、当前阶段与重试信息。
+
+    ``status`` 以任务行为准：等待重试时是 QUEUED，由 ``will_retry`` 与 ``next_retry_at``
+    说明这是一次重试而不是首次排队。
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -60,6 +67,10 @@ class JobStatusView(BaseModel):
     stage: IngestStage | None = None
     attempt_no: StrictInt = Field(ge=1)
     failure_reason: str | None = None
+    # 错误类别：TRANSIENT / PERMANENT / STUCK / TIMEOUT / QUEUE_UNAVAILABLE。
+    error_class: str | None = None
+    will_retry: bool = False
+    next_retry_at: Time | None = None
 
 
 class TextChunk(BaseModel):
@@ -83,10 +94,18 @@ class TextChunk(BaseModel):
 
 
 class ChunkPolicy(BaseModel):
+    """切片策略。
+
+    - ``chunk_size`` / ``chunk_overlap``：按**行**计的上限与重叠。
+    - ``max_chars``：单片正文的字符预算。大于 0 时按行累积到预算即断片，超长单行按字符切；
+      重叠取 ``max_chars // 8`` 个字符。等于 0 表示不限字符数（纯按行，供测试与兼容旧数据）。
+    """
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     chunk_size: StrictInt = Field(ge=1)
     chunk_overlap: StrictInt = Field(ge=0)
+    max_chars: StrictInt = Field(default=0, ge=0)
     strategy: Literal["LINES", "SECTION"]
 
     @model_validator(mode="after")
@@ -99,7 +118,12 @@ class ChunkPolicy(BaseModel):
 @runtime_checkable
 class DocumentParser(Protocol):
     def parse(
-        self, ctx: AuthContext, raw: bytes, source_type: SourceType
+        self,
+        ctx: AuthContext,
+        raw: bytes,
+        source_type: SourceType,
+        *,
+        report: Callable[[IngestStage], Awaitable[None]] | None = None,
     ) -> Awaitable[ParsedContent]: ...
 
 
@@ -110,15 +134,19 @@ class Chunker(Protocol):
     ) -> Awaitable[list[TextChunk]]: ...
 
 
-@runtime_checkable
-class PageQualityPort(Protocol):
-    def review_ocr(self, page: object, candidate: object, policy: object) -> Awaitable[object]: ...
+class RecognitionUnavailable(RuntimeError):
+    """识别引擎 / 模型不可用（未安装依赖、未配置或未启用）。"""
 
-    def review_vision(
-        self, page: object, candidate: object, policy: object
-    ) -> Awaitable[object]: ...
+
+@runtime_checkable
+class OcrPort(Protocol):
+    """图片 → 文字；引擎不可用时抛 ``RecognitionUnavailable``。"""
+
+    def recognize(self, ctx: AuthContext, image: bytes) -> Awaitable[str]: ...
 
 
 @runtime_checkable
 class VisionPort(Protocol):
-    def recognize(self, ctx: AuthContext, page: object, budget: object) -> Awaitable[object]: ...
+    """图片 → 版面正文；模型不可用时抛 ``RecognitionUnavailable``。"""
+
+    def recognize(self, ctx: AuthContext, image: bytes) -> Awaitable[str]: ...

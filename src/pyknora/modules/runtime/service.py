@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
 
@@ -88,6 +89,20 @@ class RuntimeControlService:
             if run.actor_id != ctx.actor_id and ctx.role != Role.WORKSPACE_ADMIN:
                 raise forbidden()
         return _to_run_view(run)
+
+    async def recover_stale_runs(self) -> int:
+        """启动崩溃恢复：遗留的 RUNNING 运行收敛为 FAILED（Q17 A，单实例口径）。"""
+        async with self._tx() as session:
+            result = await session.execute(
+                update(Run)
+                .where(Run.status == RunStatus.RUNNING.value)
+                .values(
+                    status=RunStatus.FAILED.value,
+                    finished_at=datetime.now(UTC),
+                    failure={"code": "CRASHED", "message": "服务重启，运行被中断。"},
+                )
+            )
+            return result.rowcount or 0
 
     async def list_audit_events(
         self,

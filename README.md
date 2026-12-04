@@ -1,90 +1,99 @@
 # PyKnora
 
-面向个人与企业的多租户、多角色可信 RAG 系统（P0）。工作区即租户与数据隔离边界；内容贡献者在授权知识库上传文档或合规导入 URL；知识使用者在授权知识库中多轮问答并获得可核验的原文引用。
+面向个人与团队的**单工作区、两角色**可信 RAG 系统：管理员维护知识库与成员，普通用户上传并检索自己的文档；问答只依据授权证据生成，回答带可核验引用。
 
-> 协作方式：**不按人分模块**。小组一次共同开发一个功能/模块（具体做哪个由小组商定），
-> 目录按系统架构的模块划分，人人可以在当前模块内认领不同层的实现。
-> 详见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) §3。
+> 协作方式见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)；架构取舍见 [docs/adr/](docs/adr/)；动手前想跑通全流程看 [docs/FRONTEND-INTEGRATION.md](docs/FRONTEND-INTEGRATION.md)。
 
-## 项目定位
+## 形态与主线
 
-- **形态**：模块化单体 API + 独立异步 Worker；单机 Docker Compose + Nginx；Web 端为独立开发的 Vue 3 客户端，经 REST/SSE 接入。
-- **P0 主线**：建租户 → 配模型 → 建知识库 → 上传/导入 → 入库发布 → 混合检索问答（SSE + 引用）→ 取消/限额/审计 → 迁移与离线评测门禁。
-- **约束**：模块之间互不 import，只通过 `contracts/` 的 DTO 与 Protocol 端口协作；跨模块数据库只存 ID，不做外键。
+- **部署**：Docker Compose + Nginx；API 单进程（进程内取消），Worker 独立进程；Redis 只做消息通道，PostgreSQL 是唯一事实来源。
+- **主线**：注册/审核 → 登录 → 配模型 → 建知识库 → 上传 → 后台入库 → 轮询 → 混合检索 → 流式问答（引用校验）→ 取消。
+- **权限**：一个账号只属一个工作区；`WORKSPACE_ADMIN` 拥有全部权限，`USER` 可上传与检索，但**只能看到自己上传的文档**。
 
-## 技术栈（定稿）
+## 技术栈
 
 | 层 | 选型 |
 | --- | --- |
-| 前端 | Vue 3 + TypeScript + Vite（独立开发，经接口接入） |
-| 后端 | Python + FastAPI + Pydantic + Uvicorn（HTTPS REST/SSE） |
-| 编排 | LangGraph `StateGraph`（API 进程内）；LangChain + `langchain-deepseek` |
-| 数据 | PostgreSQL + pgvector；Jieba + `tsvector`/GIN；Procrastinate |
-| 解析 | PDFium（`pypdfium2`）、`python-docx`、Trafilatura |
-| 云模型 | 云 OCR、云多模态、云 Embedding、云 Rerank（独立异步 HTTPS） |
-| 安全 | 服务端会话（PostgreSQL）、CSRF、AES-GCM 信封加密、字段白名单审计 |
-| 部署 | Docker Compose + Nginx（SSE 关闭缓冲）、私有原件持久卷 |
+| 后端 | Python 3.13 + FastAPI + Pydantic + Uvicorn（REST / SSE） |
+| 数据 | SQLAlchemy 2.0 async + Alembic；PostgreSQL 17 + pgvector；Jieba + `tsvector`/GIN |
+| 异步任务 | Celery + Redis broker（任务状态仍落 PostgreSQL；内置 beat 巡检） |
+| 解析 | PDFium（`pypdfium2`）、`python-docx`、Trafilatura；本地 **RapidOCR** + Pillow；多模态走 OpenAI 兼容模型 |
+| 模型 | OpenAI 兼容 Chat / Embedding / Rerank / Vision；未配置时用内置离线替身 |
+| 安全 | HttpOnly 服务端会话（库中只存令牌摘要）、CSRF 双提交、AES-GCM 信封加密、审计字段白名单 |
+| 前端 | `frontend/` 独立前端工程：Vue 3 + TypeScript + Vite，经 REST/SSE 接入；构建产物由 nginx 托管 |
 
-## 代码怎么组织
+## 代码结构
 
 ```text
 src/pyknora/
-├── app/        装配层：应用工厂、容器、路由自动挂载（不写业务）
-├── modules/    业务模块，一个目录对应系统架构的一个模块（M1–M8）
-│   ├── identity/    M1 身份与租户隔离       ├── knowledge/   M3 知识库与文档生命周期
-│   ├── models/      M2 模型配置与推理网关   ├── ingestion/   M4 采集与解析入库
-│   ├── retrieval/   M5 混合检索与来源定位   ├── qa/          M6 可信问答与引用核验
-│   ├── runtime/     M7 运行控制与安全审计   └── migration/ + evaluation/   M8
-├── contracts/  跨模块共享的数据类型与端口，按模块一个文件
-├── shared/     基础设施（db / security / web / observability），无业务规则
-└── devtools/   测试支撑（Fake、种子、Mock、测试客户端），禁止进入生产
+├── app/         装配层：应用工厂、容器、路由自动挂载、Celery 任务与业务分发
+├── modules/     业务模块（彼此不 import，只经 contracts 端口协作）
+│   ├── identity/    账号、会话、注册审核、工作区与成员
+│   ├── models/      模型配置、探测、Chat/Embedding/Rerank/Vision 适配
+│   ├── knowledge/   知识库、文档、版本、发布指针
+│   ├── ingestion/   上传受理、解析切片、入库流水线、RapidOCR、清理
+│   ├── retrieval/   混合检索、RRF、引用定位、索引代次与迁移
+│   ├── qa/          证据门控、受控生成、引用校验、SSE 与会话
+│   ├── runtime/     运行记录、取消意图、审计查询、崩溃恢复
+│   ├── evaluation/  评测占位（固定 501，结构与入口就绪）
+│   └── migration/   存量迁移占位（不在本轮范围）
+├── contracts/   跨模块 DTO 与 Protocol（唯一来源）
+├── shared/      db / security / web / observability
+├── worker/      Worker 入口与任务自动发现
+└── devtools/    测试支撑（Fake、种子、Mock、REST 客户端），禁止进入生产
 ```
 
-依赖方向单向：`app → modules → contracts/shared`；由 import-linter 强制（`uv run lint-imports`）。
+依赖方向单向：`app → modules → contracts/shared`，由 `uv run lint-imports` 强制。
 
 ## 接口与关键状态
 
-- **基础路径** `/api/v1`；成功 `{data, request_id}`；错误 `{error, request_id}`；`202` 表示已登记、查任务详情。
-- **角色**：`WORKSPACE_ADMIN`（ADM）、`CONTRIBUTOR`（CON）、`KNOWLEDGE_USER`（USE）；库授权 `READ/WRITE/MANAGE`。
-- **文档版本状态**（`VersionStatus`）：`QUEUED` 排队、`PARSING` 解析中、`READY` 曾完整发布、`FAILED` 解析失败。
-- **运行终态**（`RunStatus`）：`RUNNING → COMPLETED / CANCELLED / FAILED / TIMEOUT`，条件更新保证唯一。
-- **SSE**：`run.started` → `answer.delta`* → `answer.citation`* → (`run.error`?) → `run.finished`；`answer_kind = ANSWER/REFUSAL/PARTIAL/NONE`。
-- **发布**：向量与关键词双索引就绪才切换 `active_version_id`；旧版自切换起失效。
-- **越权**：跨租户资源统一 `403 FORBIDDEN`（`AC-01.3`）；同租户缺失 404；失效引用 410。
+- **基础路径** `/api/v1`。管理类接口使用 `{data, request_id}` 包络；业务接口（上传、任务、检索、问答）直接返回 DTO / SSE。
+- **错误包络**：`{error: {code, message, retryable, details}, request_id}`。
+- **上传**：新内容 `201` + `job_id`；内容未变 `200` + `SKIPPED`；超限 `413`；类型不支持（含 `.doc`）`415`；队列不可用 `503`。
+- **任务状态**（`JobStatus`）：`QUEUED / RUNNING / SUCCEEDED / FAILED / CANCELLED`；阶段含 `PARSE / OCR / OCR_REVIEW / VISION / VISION_REVIEW / CHUNK / EMBED / INDEX / PUBLISH / DONE`。
+- **版本状态**（`VersionStatus`）：`QUEUED / PARSING / READY / FAILED`。
+- **运行终态**（`RunStatus`）：`RUNNING → COMPLETED / CANCELLED / FAILED / TIMEOUT`。
+- **SSE 事件**：`meta → delta… → citations → done | error`；`citations` 只含 `ref / locator / title / rank / quote_hash`，**不含正文**；`done.status` 为 `COMPLETED / CANCELLED / TIMEOUT / FAILED`，`answer_kind` 为 `ANSWER / REFUSAL / PARTIAL / NONE`。
+- **问答**：`POST /qa/ask` 的 `stream` 区分 SSE 与同步；同步模式消费同一事件流并同样落库。
+- **越权口径**：跨工作区 `403`；同工作区他人文档/不存在 `404`；已删除或已被替换的引用 `410`。
 
 ## 快速开始
 
 ```powershell
-uv sync                                            # 安装依赖（Python 3.13.7）
-uv run pytest -q                                   # 全部测试
-uv run uvicorn pyknora.app.main:app --reload       # 本地启动 API
-
-# 带数据库的完整环境
-Copy-Item .env.example .env
-docker compose -f docker/docker-compose.test.yml up -d
-make migrate && make seed
+uv sync
+docker compose -f docker/docker-compose.test.yml up -d   # PG + Redis
+$env:DATABASE_URL="postgresql+asyncpg://pyknora:pyknora@localhost:5432/pyknora_test"
+uv run alembic upgrade head
+uv run uvicorn pyknora.app.main:app --reload           # 另开一个终端跑 Worker
+uv run python -m pyknora.worker --pool=solo
 ```
 
-常用命令见 `Makefile`；PowerShell 版本见 `scripts/*.ps1`。
+局域网演示（HTTP，含模型离线替身）：
 
-## 七项上线门槛
+```powershell
+cd frontend; npm install; npm run build; cd ..
+powershell -File scripts/lan-up.ps1      # 起 nginx/api/worker/db/redis，并打印访问地址
+powershell -File scripts/lan-smoke.ps1   # 冒烟：注册审核、上传轮询、检索、问答、清理
+docker compose -f docker/docker-compose.lan.yml down   # 停止（保留数据卷）
+```
 
-| 指标 | 基线 |
-| --- | --- |
-| 非 AI CRUD P95 | `< 500 ms`（20 并发） |
-| 混合检索 P95 | `< 1 s`（10 万 Chunk） |
-| 问答首 Token P95 | `< 3 s` |
-| 支持文件入库成功率 | `≥ 98%` |
-| 回答引用准确率 | `≥ 95%` |
-| 无答案拒答准确率 | `≥ 90%` |
-| 越权安全回归拦截率 | `100%` |
+访问 `http://<局域网IP>/` 即为前端页面。前端开发详见 [frontend/README.md](frontend/README.md)。
 
-另验收 `AC-09.1/09.2`：点击停止后 1 秒内停止新增文字、保留已输出内容、状态 `CANCELLED`、终止后台生成。
+常用命令与测试分层见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)；接口全流程见
+[docs/FRONTEND-INTEGRATION.md](docs/FRONTEND-INTEGRATION.md)。
 
 ## 文档索引
 
 | 文档 | 内容 |
 | --- | --- |
-| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 开发说明：结构、模块模板、协作分工、怎么开发与验证一个模块 |
-| [src/pyknora/contracts/](src/pyknora/contracts/README.md) | 代码契约：接口与数据形状的**唯一来源**，字段在开发中由小组统一 |
-| [docs/adr/](docs/adr/) | 架构决策记录 |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 结构、模块模板、协作方式、测试与命令 |
+| [docs/FRONTEND-INTEGRATION.md](docs/FRONTEND-INTEGRATION.md) | 登录 → 上传 → 轮询 → 检索 → 流式问答一页对接说明 |
+| [docs/adr/](docs/adr/) | 模块化单体、契约优先、库归属、Celery 队列、两角色权限 |
+| [Yao/Bugfix-Walkthrough.md](Yao/Bugfix-Walkthrough.md) | 全流程讲解与功能清单 |
+| [src/pyknora/contracts/](src/pyknora/contracts/README.md) | 代码契约：跨模块接口与数据形状的唯一来源 |
+| `src/pyknora/modules/*/README.md` | 各模块职责、对外接口与当前状态 |
+
+## 验收口径
+
+七项上线门槛（P95 延迟、入库成功率、引用准确率、拒答准确率、越权拦截率等）见
+`Yao/Bugfix-PLAN.md` §4；本轮以真实 PG + Celery 的端到端用例、越权回归与局域网冒烟为准。

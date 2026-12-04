@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -13,6 +14,8 @@ from pyknora.app.error_handlers import register_error_handlers
 from pyknora.app.routers import api_router
 from pyknora.settings import Settings, get_settings
 from pyknora.shared.web.request_context import REQUEST_ID_HEADER, resolve_request_id
+
+logger = logging.getLogger(__name__)
 
 
 def _inject_csrf_scheme(app: FastAPI) -> dict:
@@ -120,6 +123,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.container = container
     app.state.engine = container.engine
     app.state.session_factory = container.session_factory
+
+    # 崩溃恢复：进程内取消不跨实例，重启后把遗留的 RUNNING 收敛为 FAILED（Q17 A）。
+    try:
+        stats = await container.recover_interrupted_runs()
+        if stats.get("runs") or stats.get("messages"):
+            logger.info(
+                "启动崩溃恢复：runs=%s messages=%s", stats.get("runs"), stats.get("messages")
+            )
+    except Exception:  # noqa: BLE001 - 恢复失败不阻塞启动
+        logger.warning("启动崩溃恢复失败", exc_info=True)
 
     # 启动时生成一次 OpenAPI schema，注入 CSRF scheme，缓存到 app.openapi_schema
     _inject_csrf_scheme(app)

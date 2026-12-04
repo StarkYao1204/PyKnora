@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -44,8 +46,18 @@ async def snapshot_from_active(
     fingerprint: ConfigFingerprint,
     active: ActiveScope,
     tx: object,
+    *,
+    read_text: Callable[[SourceRef], Awaitable[str]] | None = None,
+    embed_for_config: Callable[[UUID, Sequence[str]], Awaitable[EmbeddingBatch]] | None = None,
+    tokenize: Callable[[str], list[str]] | None = None,
 ) -> ValidationSnapshot:
-    """按当前 ACTIVE 代次建立期望来源与检索样本；空库返回空快照。"""
+    """按当前 ACTIVE 代次建立期望来源与检索样本；空库返回空快照。
+
+    换 Embedding 配置时，``read_text`` + ``embed_for_config`` 会把样本正文用
+    **目标配置**重新嵌入（旧向量属于旧配置空间，不能用作候选代次的样本）；
+    同时用注入的 ``tokenize`` 从正文现算关键词（数据库里的 tsvector 不能直接还原
+    成词元列表）。外部调用失败时退回旧向量——校验会因此不通过，而不是让接口 500。
+    """
     del tx
     active_id = (
         await connection.execute(
@@ -67,15 +79,42 @@ async def snapshot_from_active(
         expected.add(source)
         if len(samples) >= _MAX_SAMPLES:
             continue
-        vector = [float(value) for value in _as_list(row["embedding"])]
-        tokens = tuple(str(token) for token in _as_list(row["keyword_terms"]))
-        if not vector or not tokens:
+        text: str | None = None
+        if read_text is not None and (embed_for_config is not None or tokenize is not None):
+            try:
+                text = await read_text(source)
+            except Exception:  # noqa: BLE001 - 取不到正文时退回旧向量
+                text = None
+        if tokenize is not None and text:
+            tokens = tuple(tokenize(text))
+        else:
+            tokens = tuple(str(token) for token in _as_list(row["keyword_terms"]))
+        if not tokens:
+            continue
+        batch: EmbeddingBatch | None = None
+        if embed_for_config is not None and text:
+            try:
+                batch = await embed_for_config(fingerprint.embedding_config_id, (text,))
+            except Exception:  # noqa: BLE001 - 外部模型失败退化为「校验不通过」
+                batch = None
+        if (
+            batch is not None
+            and batch.model_config_id == fingerprint.embedding_config_id
+            and len(batch.vectors) == 1
+            and any(batch.vectors[0])
+        ):
+            vector = batch.vectors[0]
+            dimension = batch.dimension
+        else:
+            vector = [float(value) for value in _as_list(row["embedding"])]
+            dimension = len(vector)
+        if not vector:
             continue
         samples.append(
             ValidationSample(
                 batch=EmbeddingBatch(
                     model_config_id=fingerprint.embedding_config_id,
-                    dimension=len(vector),
+                    dimension=dimension,
                     vectors=[vector],
                 ),
                 keyword_tokens=tokens,

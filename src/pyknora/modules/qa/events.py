@@ -1,4 +1,4 @@
-"""SSE 事件格式：meta → citations → delta* → done / error（手册协作契约）。"""
+"""SSE 事件格式：meta → delta… → citations → done / error（事件流唯一事实来源）。"""
 
 from __future__ import annotations
 

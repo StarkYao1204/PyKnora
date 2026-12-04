@@ -24,7 +24,7 @@ def _ctx(actor_id: uuid.UUID, ws_id: uuid.UUID, role: Role) -> AuthContext:
 
 async def test_get_run_owner(service, seed) -> None:
     _, con, ws_id, run_id = await seed()
-    view = await service.get_run(_ctx(con, ws_id, Role.CONTRIBUTOR), run_id)
+    view = await service.get_run(_ctx(con, ws_id, Role.USER), run_id)
     assert view.run_id == run_id
     assert view.status.value == "COMPLETED"
 
@@ -39,7 +39,7 @@ async def test_get_run_other_forbidden(service, seed) -> None:
     _, _, ws_id, run_id = await seed()
     other = uuid.uuid4()
     with pytest.raises(DomainError) as exc:
-        await service.get_run(_ctx(other, ws_id, Role.KNOWLEDGE_USER), run_id)
+        await service.get_run(_ctx(other, ws_id, Role.USER), run_id)
     assert exc.value.code == "FORBIDDEN"
 
 

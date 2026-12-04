@@ -1,11 +1,12 @@
-"""Worker 入口：自动发现各模块的 ``tasks.py`` 并汇总任务处理器。
+"""Worker 入口之一：自动发现各模块的 ``tasks.py`` 并汇总任务处理器。
 
 约定（见 ``worker/README.md``）：各模块在 ``modules/<m>/tasks.py`` 里定义任务，
-并在模块级导出 ``TASK_HANDLERS: dict[str, Callable]``；Worker 入口扫描发现，
+并在模块级导出 ``TASK_HANDLERS: dict[str, Callable]``；这里扫描发现，
 **不维护中央登记文件**。新增模块只要放一个 tasks.py 就会被自动发现。
 
-本期不接真实队列：Procrastinate 的 App / Postgres connector 需要 libpq 与
-数据库连接，留给 M2 装配层。这里只做纯 Python 的发现与校验，可在单测里跑。
+本文件只做纯 Python 的发现与校验，可在单测里跑。真正的常驻消费入口是
+``python -m pyknora.worker``（Celery 应用与任务定义在装配层 ``app/celery_app.py``、
+``app/celery_tasks.py``、``app/jobs.py``）。
 """
 
 from __future__ import annotations

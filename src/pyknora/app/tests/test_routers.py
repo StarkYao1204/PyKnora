@@ -33,7 +33,11 @@ def test_all_started_modules_are_mounted() -> None:
     assert "/auth/login" in paths
     assert "/workspaces" in paths
     assert "/workspaces/{workspace_id}/members" in paths
-    assert "/workspaces/{workspace_id}/knowledge-bases/{kb_id}/grants" in paths
+    assert "/workspaces/{workspace_id}/registrations" in paths
+    assert "/auth/register" in paths
+    assert "/auth/register-admin" in paths
+    # 库级授权已下线。
+    assert "/workspaces/{workspace_id}/knowledge-bases/{kb_id}/grants" not in paths
     # models：config
     assert "/workspaces/{workspace_id}/model-configs" in paths
     # runtime

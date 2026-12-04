@@ -1,4 +1,5 @@
-# 集成测试依赖：pgvector / nginx / mocks（阶段 1 基线）
+# 开发 / 集成测试依赖：pgvector + redis。宿主机用 uv run 直跑 API 与 Worker。
+# 入库链路（PYKNORA_PG_INTEGRATION=1）需要 db；真实队列链路（PYKNORA_CELERY_INTEGRATION=1）还需要 redis。
 services:
   db:
     image: pgvector/pgvector:pg17
@@ -16,5 +17,20 @@ services:
       timeout: 3s
       retries: 10
 
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    # 只绑本机回环地址：宿主机直跑的 API / Worker 用得上，局域网访问不到。
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   pgdata:
+  redisdata:

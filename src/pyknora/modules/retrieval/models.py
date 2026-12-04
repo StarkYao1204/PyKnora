@@ -24,7 +24,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from pyknora.contracts.enums import GenerationStatus
+from pyknora.contracts.enums import EmbeddingMigrationStatus, GenerationStatus
 from pyknora.shared.db.base import Base
 
 
@@ -82,11 +82,19 @@ class WorkspaceRetrievalSetting(Base):
         CheckConstraint(
             "min_score >= 0 AND min_score <= 1", name="ck_retrieval_settings_min_score"
         ),
+        CheckConstraint(
+            "rrf_min_score >= 0 AND rrf_min_score <= 1",
+            name="ck_retrieval_settings_rrf_min_score",
+        ),
     )
 
     workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     top_k: Mapped[int] = mapped_column(Integer, nullable=False)
     min_score: Mapped[float] = mapped_column(Float, nullable=False)
+    # 纯 RRF 模式阈值（精排未启用或降级时生效）。
+    rrf_min_score: Mapped[float] = mapped_column(
+        Float, nullable=False, default=0.0, server_default="0"
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -123,3 +131,58 @@ class GenerationMigration(Base):
     validation: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     operator_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     rollback_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class EmbeddingMigration(Base):
+    """换 Embedding 配置的迁移计划与进度（D8）。
+
+    ``status=RUNNING`` 时每库唯一，防止同一知识库并发发起两次迁移；
+    重建（补跑）复用同一行的候选代次，只更新任务号与计数。
+    """
+
+    __tablename__ = "embedding_migrations"
+    __table_args__ = (
+        Index(
+            "uq_embedding_migrations_running_per_kb",
+            "workspace_id",
+            "kb_id",
+            unique=True,
+            postgresql_where=text("status = 'RUNNING'"),
+            sqlite_where=text("status = 'RUNNING'"),
+        ),
+        Index("ix_embedding_migrations_scope_created", "workspace_id", "kb_id", "created_at"),
+    )
+
+    plan_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    kb_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    from_generation_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    to_generation_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    from_config_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    to_config_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    status: Mapped[EmbeddingMigrationStatus] = mapped_column(
+        Enum(
+            EmbeddingMigrationStatus,
+            name="embedding_migration_status",
+            native_enum=False,
+            create_constraint=True,
+            length=16,
+        ),
+        nullable=False,
+    )
+    job_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    snapshot_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    total_documents: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    processed_documents: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    failed_documents: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    error_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

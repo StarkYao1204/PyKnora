@@ -28,7 +28,7 @@ async def test_create_workspace_user(client, session_factory, create_user, login
 
     path = f"/api/v1/workspaces/{workspace_id}/members/create-user"
     password = "a" * 64
-    body = {"username": "  New-User  ", "password": password, "role": "CONTRIBUTOR"}
+    body = {"username": "  New-User  ", "password": password, "role": "USER"}
     assert (await client.post(path, json=body)).status_code == 401
     headers = await login_as(client, "alice", "secret")
 
@@ -43,7 +43,7 @@ async def test_create_workspace_user(client, session_factory, create_user, login
     assert response.status_code == 201
     member = response.json()["data"]
     assert member["workspace_id"] == str(workspace_id)
-    assert member["role"] == "CONTRIBUTOR"
+    assert member["role"] == "USER"
     assert member["enabled"] is True
     assert member["user"]["username"] == "new-user"
     assert member["user"]["display_name"] == "new-user"

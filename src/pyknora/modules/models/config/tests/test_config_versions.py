@@ -74,7 +74,5 @@ async def test_delete_draft_then_missing(service, workspace) -> None:
 async def test_list_requires_admin(service, workspace) -> None:
     adm, ws_id = await workspace()
     with pytest.raises(DomainError) as exc:
-        await service.list_versions(
-            _ctx(adm, ws_id, Role.CONTRIBUTOR), ModelType.EMBEDDING, 20, None
-        )
+        await service.list_versions(_ctx(adm, ws_id, Role.USER), ModelType.EMBEDDING, 20, None)
     assert exc.value.code == "FORBIDDEN"

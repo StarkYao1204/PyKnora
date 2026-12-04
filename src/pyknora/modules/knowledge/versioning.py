@@ -1,12 +1,14 @@
-"""文档版本判定（VersionJudgePort）与发布切换（PublishPort）实现（FR-S1-02 / FR-S1-03）。
+"""文档版本判定（VersionJudgePort）、发布切换（PublishPort）与版本状态（VersionStatusPort）。
 
 提供：
 - ``KnowledgeVersionJudge``：按 ``(workspace_id, kb_id, document_name)`` 与 ``content_sha256``
   判定 ``NEW`` / ``UNCHANGED`` / ``CHANGED``。
-- ``KnowledgePublisher``：将目标版本置为 ``READY`` 并原子切换 ``documents.active_version_id``。
+- ``KnowledgePublisher``：将目标版本置为 ``READY``，并在它是最新未失败版本时切换
+  ``documents.active_version_id``（旧任务晚到不会把指针拨回去）。
+- ``KnowledgeVersionStatus``：入库流水线驱动 QUEUED / PARSING / FAILED 之间的流转。
 
-两者的 ``tx`` 参数均兼容 ``AsyncSession``、``AsyncConnection`` 以及带 ``.session`` 的
-``Transaction`` 对象，便于与 ``IngestionRuntime`` 和 ``KnowledgeService`` 同事务复用连接。
+``tx`` 参数兼容 ``AsyncSession``、``AsyncConnection`` 以及带 ``.session`` 的 ``Transaction`` 对象，
+便于与 ``IngestionRuntime`` 和 ``KnowledgeService`` 同事务复用连接。
 """
 
 from __future__ import annotations
@@ -30,7 +32,11 @@ def _executor(tx: Any) -> Any:
 
 
 class KnowledgeVersionJudge:
-    """实现 ``VersionJudgePort``：同内容去重、变更生新版、无命中新建。"""
+    """实现 ``VersionJudgePort``：同内容去重、变更生新版、无命中新建。
+
+    同一文档按「上传者 + 知识库 + 文件名」识别：不同用户上传同名文件互不干扰，
+    管理员上传的文档归管理员自己，不会变成别人文档的新版本。
+    """
 
     async def judge_version(
         self,
@@ -44,6 +50,7 @@ class KnowledgeVersionJudge:
         doc_stmt = select(Document.document_id, Document.active_version_id).where(
             Document.workspace_id == ctx.workspace_id,
             Document.kb_id == kb_id,
+            Document.owner_user_id == ctx.actor_id,
             Document.title == document_name,
             Document.deleted_at.is_(None),
         )
@@ -80,8 +87,29 @@ class KnowledgeVersionJudge:
         )
 
 
+async def _has_newer_live_version(exe: Any, document_id: uuid.UUID, version_no: int) -> bool:
+    """是否存在比 ``version_no`` 更新、且没有失败的版本。
+
+    已失败的新版本不算：它不会再生效，旧版本晚到时仍应能顶上。
+    """
+    newer = await exe.execute(
+        select(DocumentVersion.version_id)
+        .where(
+            DocumentVersion.document_id == document_id,
+            DocumentVersion.status != VersionStatus.FAILED.value,
+            DocumentVersion.version_no > version_no,
+        )
+        .limit(1)
+    )
+    return newer.first() is not None
+
+
 class KnowledgePublisher:
-    """实现 ``PublishPort``：新版本就绪后原子切换 ``documents.active_version_id``。"""
+    """实现 ``PublishPort``：新版本就绪后切换 ``documents.active_version_id``。
+
+    带版本序号保护：同一文档的新版本先完成时，晚到的旧版本只把自己置为 READY，
+    不切生效指针——否则旧任务会把已生效的新内容拨回去。
+    """
 
     async def activate_version(self, ctx: AuthContext, ref: VersionRef, tx: object) -> Ack:
         exe = _executor(tx)
@@ -94,11 +122,12 @@ class KnowledgePublisher:
         if (await exe.execute(doc_stmt)).first() is None:
             raise not_found("文档不存在。")
 
-        ver_stmt = select(DocumentVersion.version_id).where(
+        ver_stmt = select(DocumentVersion.version_no).where(
             DocumentVersion.version_id == ref.version_id,
             DocumentVersion.document_id == ref.document_id,
         )
-        if (await exe.execute(ver_stmt)).first() is None:
+        ver_row = (await exe.execute(ver_stmt)).first()
+        if ver_row is None:
             raise not_found("文档版本不存在。")
 
         await exe.execute(
@@ -106,9 +135,53 @@ class KnowledgePublisher:
             .where(DocumentVersion.version_id == ref.version_id)
             .values(status=VersionStatus.READY.value)
         )
+        if await _has_newer_live_version(exe, ref.document_id, ver_row.version_no):
+            return Ack(ok=True)
         await exe.execute(
             update(Document)
             .where(Document.document_id == ref.document_id)
             .values(active_version_id=ref.version_id)
+        )
+        return Ack(ok=True)
+
+
+class KnowledgeVersionStatus:
+    """实现 ``VersionStatusPort``：入库流水线驱动 QUEUED / PARSING / FAILED。"""
+
+    async def mark_parsing(self, ctx: AuthContext, ref: VersionRef, tx: object) -> Ack:
+        await _executor(tx).execute(
+            update(DocumentVersion)
+            .where(
+                DocumentVersion.version_id == ref.version_id,
+                DocumentVersion.document_id == ref.document_id,
+                DocumentVersion.status.in_(
+                    [VersionStatus.QUEUED.value, VersionStatus.PARSING.value]
+                ),
+            )
+            .values(status=VersionStatus.PARSING.value)
+        )
+        return Ack(ok=True)
+
+    async def mark_queued(self, ctx: AuthContext, ref: VersionRef, tx: object) -> Ack:
+        await _executor(tx).execute(
+            update(DocumentVersion)
+            .where(
+                DocumentVersion.version_id == ref.version_id,
+                DocumentVersion.document_id == ref.document_id,
+                DocumentVersion.status != VersionStatus.READY.value,
+            )
+            .values(status=VersionStatus.QUEUED.value)
+        )
+        return Ack(ok=True)
+
+    async def mark_failed(self, ctx: AuthContext, ref: VersionRef, tx: object) -> Ack:
+        await _executor(tx).execute(
+            update(DocumentVersion)
+            .where(
+                DocumentVersion.version_id == ref.version_id,
+                DocumentVersion.document_id == ref.document_id,
+                DocumentVersion.status != VersionStatus.READY.value,
+            )
+            .values(status=VersionStatus.FAILED.value)
         )
         return Ack(ok=True)

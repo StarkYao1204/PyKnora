@@ -6,7 +6,8 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main]
+    # 日常开发的主干是 master；main 是受保护分支，推送后同样跑一遍。
+    branches: [main, master]
   workflow_dispatch:
 
 jobs:

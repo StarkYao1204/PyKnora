@@ -8,7 +8,33 @@ import { toast } from "../stores/toast";
 
 const kbs = ref<any[]>([]);
 const selectedKbId = ref("");
-const settings = reactive({ top_k: 10, min_score: 0, rrf_min_score: 0 });
+const settings = reactive({
+  query: {
+    top_k: 10,
+    candidate_pool: 30,
+    rrf_k: 60,
+    vector_weight: 1,
+    keyword_weight: 1,
+    min_score: 0,
+    rrf_min_score: 0,
+    rerank_enabled: true,
+    rerank_top_n: 20,
+    rerank_relative_floor: 0,
+    default_mode: "hybrid",
+    query_rewrite_enabled: false,
+  },
+  index: {
+    chunk_size: 400,
+    chunk_overlap: 0,
+    max_chars: 800,
+    preprocessing_version: "v1",
+    embedding_config_id: null as string | null,
+  },
+  rebuild_required: false,
+  updated_at: null as string | null,
+});
+const rebuild = ref<any>(null);
+let rebuildTimer: number | undefined;
 const generations = ref<any[]>([]);
 const embeddingConfigs = ref<any[]>([]);
 const buildOpen = ref(false);
@@ -31,7 +57,10 @@ onMounted(async () => {
   await Promise.all([loadSettings(), loadEmbeddingConfigs()]);
 });
 
-onBeforeUnmount(() => stopMigrationPolling());
+onBeforeUnmount(() => {
+  stopMigrationPolling();
+  if (rebuildTimer) window.clearTimeout(rebuildTimer);
+});
 
 async function loadKbs() {
   try {
@@ -52,7 +81,11 @@ async function selectKb(id: string) {
 
 async function loadSettings() {
   try {
-    Object.assign(settings, await api.retrievalSettings(auth.workspaceId));
+    const value = await api.retrievalSettings(auth.workspaceId);
+    settings.query = { ...settings.query, ...(value.query || {}) };
+    settings.index = { ...settings.index, ...(value.index || {}) };
+    settings.rebuild_required = !!value.rebuild_required;
+    settings.updated_at = value.updated_at || null;
   } catch (err: any) {
     toast.err(err?.message || "加载检索设置失败");
   }
@@ -61,20 +94,63 @@ async function loadSettings() {
 async function saveSettings() {
   busy.value = "settings";
   try {
-    Object.assign(
-      settings,
-      await api.saveRetrievalSettings(auth.workspaceId, {
-        top_k: Number(settings.top_k),
-        min_score: Number(settings.min_score),
-        rrf_min_score: Number(settings.rrf_min_score),
-      }),
+    const value = await api.saveRetrievalSettings(auth.workspaceId, {
+      query: { ...settings.query },
+      index: { ...settings.index },
+    });
+    settings.query = { ...settings.query, ...(value.query || {}) };
+    settings.index = { ...settings.index, ...(value.index || {}) };
+    settings.rebuild_required = !!value.rebuild_required;
+    settings.updated_at = value.updated_at || null;
+    toast.ok(
+      settings.rebuild_required
+        ? "查询期参数已生效；索引期参数需要发起重建后才会生效"
+        : "检索参数已保存，查询期参数立即生效",
     );
-    toast.ok("检索参数已保存");
   } catch (err: any) {
     toast.err(err?.message || "保存失败");
   } finally {
     busy.value = "";
   }
+}
+
+async function startRebuild() {
+  if (!selectedKbId.value) {
+    toast.info("请选择要重建的知识库");
+    return;
+  }
+  busy.value = "rebuild";
+  try {
+    rebuild.value = await api.startIndexRebuild(auth.workspaceId, {
+      kb_id: selectedKbId.value,
+      settings: { ...settings.index },
+    });
+    toast.ok("重建已发起；旧索引继续服务，完成后自动切换");
+    pollRebuild(rebuild.value.plan_id);
+  } catch (err: any) {
+    toast.err(err?.message || "发起重建失败");
+  } finally {
+    busy.value = "";
+  }
+}
+
+function pollRebuild(planId: string) {
+  if (rebuildTimer) window.clearTimeout(rebuildTimer);
+  const tick = async () => {
+    try {
+      rebuild.value = await api.indexRebuild(auth.workspaceId, planId);
+      if (rebuild.value.status === "RUNNING") {
+        rebuildTimer = window.setTimeout(tick, 1500);
+      } else {
+        await loadGenerations();
+        await loadSettings();
+        if (rebuild.value.status === "READY") toast.ok("重建完成并已自动切换生效代次");
+      }
+    } catch {
+      /* 轮询失败下次再试 */
+    }
+  };
+  tick();
 }
 
 async function loadGenerations() {
@@ -259,78 +335,134 @@ function statusClass(status: string) {
 
     <div class="split">
       <section class="card panel">
-        <div class="panel-title">检索参数（当前工作区）</div>
+        <div class="panel-title">查询期参数（保存即生效）</div>
         <div class="grid" style="grid-template-columns: repeat(3, 1fr)">
           <div class="field">
             <label>Top K</label>
-            <input v-model.number="settings.top_k" class="input" type="number" min="1" max="50" />
+            <input v-model.number="settings.query.top_k" class="input" type="number" min="1" max="50" />
+          </div>
+          <div class="field">
+            <label>候选池</label>
+            <input v-model.number="settings.query.candidate_pool" class="input" type="number" min="10" max="100" />
+          </div>
+          <div class="field">
+            <label>RRF k</label>
+            <input v-model.number="settings.query.rrf_k" class="input" type="number" min="1" max="100" />
+          </div>
+          <div class="field">
+            <label>向量权重</label>
+            <input v-model.number="settings.query.vector_weight" class="input" type="number" min="0" max="10" step="0.1" />
+          </div>
+          <div class="field">
+            <label>关键词权重</label>
+            <input v-model.number="settings.query.keyword_weight" class="input" type="number" min="0" max="10" step="0.1" />
           </div>
           <div class="field">
             <label>精排阈值 min_score</label>
-            <input v-model.number="settings.min_score" class="input" type="number" min="0" max="1" step="0.05" />
+            <input v-model.number="settings.query.min_score" class="input" type="number" min="0" max="1" step="0.05" />
           </div>
           <div class="field">
             <label>RRF 阈值</label>
-            <input v-model.number="settings.rrf_min_score" class="input" type="number" min="0" max="1" step="0.01" />
+            <input v-model.number="settings.query.rrf_min_score" class="input" type="number" min="0" max="1" step="0.01" />
+          </div>
+          <div class="field">
+            <label>精排候选数</label>
+            <input v-model.number="settings.query.rerank_top_n" class="input" type="number" min="1" max="50" />
+          </div>
+          <div class="field">
+            <label>精排相对下限</label>
+            <input
+              v-model.number="settings.query.rerank_relative_floor"
+              class="input"
+              type="number"
+              min="0"
+              max="1"
+              step="0.05"
+            />
+          </div>
+          <div class="field">
+            <label>默认模式</label>
+            <select v-model="settings.query.default_mode" class="select">
+              <option value="hybrid">hybrid</option>
+              <option value="vector">vector</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>精排</label>
+            <select v-model="settings.query.rerank_enabled" class="select">
+              <option :value="true">开启</option>
+              <option :value="false">关闭</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>查询改写</label>
+            <select v-model="settings.query.query_rewrite_enabled" class="select">
+              <option :value="false">关闭</option>
+              <option :value="true">开启（失败自动回退）</option>
+            </select>
           </div>
         </div>
-        <button class="btn primary sm" :disabled="busy === 'settings'" @click="saveSettings">保存参数</button>
+        <button class="btn primary sm" :disabled="busy === 'settings'" @click="saveSettings">
+          保存查询期参数
+        </button>
         <p class="hint" style="margin-top: 10px">
-          RRF 阈值仅在精排不可用 / 降级时生效；0 表示不过滤。
+          RRF 阈值仅在精排不可用 / 降级时生效；0 表示不过滤。两个权重不能同时为 0。
         </p>
       </section>
 
       <section class="card panel">
-        <div class="panel-title">
-          <span>索引代次</span>
-          <div class="row">
-            <button class="btn sm ghost" @click="loadGenerations"><Icon name="refresh" :size="13" /> 刷新</button>
-            <button class="btn sm soft" :disabled="busy === 'g1'" @click="initG1">初始化 G1</button>
-            <button class="btn sm primary" @click="openBuild">构建候选</button>
+        <div class="panel-title">索引期参数（需重建后生效）</div>
+        <div class="grid" style="grid-template-columns: repeat(3, 1fr)">
+          <div class="field">
+            <label>切片大小（行）</label>
+            <input v-model.number="settings.index.chunk_size" class="input" type="number" min="1" max="2000" />
+          </div>
+          <div class="field">
+            <label>重叠（行）</label>
+            <input v-model.number="settings.index.chunk_overlap" class="input" type="number" min="0" max="1000" />
+          </div>
+          <div class="field">
+            <label>字符预算 max_chars</label>
+            <input v-model.number="settings.index.max_chars" class="input" type="number" min="100" max="20000" />
+          </div>
+          <div class="field">
+            <label>预处理版本</label>
+            <input v-model="settings.index.preprocessing_version" class="input" maxlength="32" />
           </div>
         </div>
-        <div v-if="!generations.length" class="empty">该库还没有索引代次（首次上传会自动建 G1）</div>
-        <div v-for="generation in generations" :key="generation.generation_id" class="list-item">
-          <div class="list-main">
-            <div>
-              <div class="list-title mono">{{ generation.generation_id.slice(0, 18) }}…</div>
-              <span class="badge" :class="statusClass(generation.status)">{{ generation.status }}</span>
-            </div>
-            <div class="actions">
-              <button
-                v-if="generation.status === 'BUILDING'"
-                class="btn sm ghost"
-                :disabled="busy === generation.generation_id"
-                @click="validate(generation)"
-              >
-                校验
-              </button>
-              <button
-                v-if="generation.status === 'BUILDING'"
-                class="btn sm soft"
-                :disabled="busy === generation.generation_id"
-                @click="activate(generation)"
-              >
-                激活
-              </button>
-              <button
-                v-if="generation.status === 'RETIRED'"
-                class="btn sm ghost"
-                @click="openRollback(generation)"
-              >
-                回滚到此
-              </button>
-            </div>
-          </div>
+        <div class="row" style="margin-top: 8px">
+          <button class="btn soft sm" :disabled="busy === 'settings'" @click="saveSettings">
+            保存索引参数
+          </button>
+          <button
+            class="btn primary sm"
+            :disabled="busy === 'rebuild' || !selectedKbId"
+            @click="startRebuild"
+          >
+            发起重建
+          </button>
+          <span v-if="settings.rebuild_required" class="badge warn">参数已变更，需重建</span>
+          <span v-else class="badge ok">与当前索引一致</span>
         </div>
-        <div v-if="report" class="list-item" style="margin-top: 10px">
-          <div class="list-title">最近一次校验</div>
-          <div class="row" style="margin-top: 6px">
-            <span class="badge" :class="report.count_ok ? 'ok' : 'danger'">数量</span>
-            <span class="badge" :class="report.isolation_ok ? 'ok' : 'danger'">隔离</span>
-            <span class="badge" :class="report.reference_integrity_ok ? 'ok' : 'danger'">引用完整</span>
-            <span class="badge" :class="report.sample_search_ok ? 'ok' : 'danger'">样本检索</span>
-            <span class="badge" :class="report.passed ? 'ok' : 'danger'">{{ report.passed ? "通过" : "未通过" }}</span>
+        <div v-if="rebuild" class="list-item" style="margin-top: 10px">
+          <div class="list-title">
+            重建 {{ rebuild.plan_id.slice(0, 12) }}…
+            <span class="badge" :class="statusClass(rebuild.status)">{{ rebuild.status }}</span>
+          </div>
+          <div class="list-sub">
+            进度 {{ rebuild.processed_documents }} / {{ rebuild.total_documents }} 文档
+          </div>
+          <div v-if="rebuild.error_reason" class="badge danger" style="margin-top: 6px">
+            {{ rebuild.error_reason }}
+          </div>
+          <div class="job-track" style="margin-top: 8px">
+            <i
+              :style="{
+                width: Math.round((rebuild.progress || 0) * 100) + '%',
+                animation: rebuild.status === 'RUNNING' ? undefined : 'none',
+                transform: 'none',
+              }"
+            ></i>
           </div>
         </div>
       </section>

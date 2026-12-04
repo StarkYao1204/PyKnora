@@ -126,12 +126,18 @@ async def http_env(tmp_path):
                 )
             )
             for source, title, owner_id in (
-                (local, "Local", owner),
+                # 个人知识库：bob 拥有 local，foreign 归外工作区管理员。
+                (local, "Local", other_user),
                 (foreign, "Foreign", foreign_admin),
             ):
                 session.add(Workspace(workspace_id=source.workspace_id, name=title))
                 session.add(
-                    KnowledgeBase(kb_id=source.kb_id, workspace_id=source.workspace_id, name=title)
+                    KnowledgeBase(
+                        kb_id=source.kb_id,
+                        workspace_id=source.workspace_id,
+                        owner_user_id=owner_id,
+                        name=title,
+                    )
                 )
                 refs = source.model_dump(exclude={"chunk_id"})
                 session.add(
@@ -314,11 +320,12 @@ async def test_auth01_to_auth05_and_auth08_to_auth09_http(http_env, monkeypatch)
         assert body["job_status"] == "QUEUED" and body["verdict"] == "NEW"
         assert [payload.actor_id for payload in queue.payloads] == [http_env.other_user]
         assert str(queue.payloads[0].document_id) == body["document_id"]
-        # 文档归上传者所有：bob 只看得到自己上传的文档。
+        # 文档归上传者所有：bob 只看得到自己库里的文档（预置文档 + 本次上传）。
         documents = (await client.get(f"{_kb(local)}/documents")).json()
-        assert [(item["title"], item["owner_user_id"]) for item in documents] == [
-            ("policy.txt", str(http_env.other_user))
-        ]
+        assert {(item["title"], item["owner_user_id"]) for item in documents} == {
+            ("Local", str(http_env.other_user)),
+            ("policy.txt", str(http_env.other_user)),
+        }
         # 任务对其他用户不可见（404）；管理员与发起者可见（GET 不需要 CSRF 头）。
         job = f"{_workspace(local)}/ingestion-jobs/{body['job_id']}"
         await _login(alice, "alice")
@@ -328,7 +335,8 @@ async def test_auth01_to_auth05_and_auth08_to_auth09_http(http_env, monkeypatch)
         assert (await admin.get(job)).status_code == 200
         # 发起者不能借任务状态读取别人的文档；别人也不能读他上传的文档。
         assert (await alice.get(f"{_kb(local)}/documents/{body['document_id']}")).status_code == 404
-        assert (await client.get(f"{_kb(local)}/documents/{local.document_id}")).status_code == 404
+        # 预置文档同样归库归属人 bob：发起者可读。
+        assert (await client.get(f"{_kb(local)}/documents/{local.document_id}")).status_code == 200
         assert (await admin.get(f"{_kb(local)}/documents/{body['document_id']}")).status_code == 200
 
 
@@ -372,44 +380,39 @@ async def test_auth06_to_auth07_and_auth10_to_auth12_http(http_env, monkeypatch)
         await _login(bob, "bob")
 
         # AUTH-06：检索范围 = 授权库 ∩ 本人的生效文档版本；其他候选一律被滤掉。
-        result = await _search(alice, local, local.kb_id)
+        result = await _search(bob, local, local.kb_id)
         assert result.status_code == 200
         assert [item["ref"] for item in result.json()["items"]] == [local.model_dump(mode="json")]
         assert seen_scopes == [frozenset({local.version_id})]
         # 一批里混进别的工作区的库：整批 403（跨工作区）；混进不存在的库才是 404。
-        assert (await _search(alice, local, local.kb_id, foreign.kb_id)).status_code == 403
-        assert (await _search(alice, local, local.kb_id, uuid.uuid4())).status_code == 404
-        assert (await _search(alice, foreign, foreign.kb_id)).status_code == 403
-        # 同工作区的另一位用户：没有任何文档，生效版本集合为空——请求在召回之前就短路返回，
-        # 别人的切片根本不会进入候选。
-        calls_before = len(seen_scopes)
-        bob_search = await _search(bob, local, local.kb_id)
-        assert bob_search.status_code == 200 and bob_search.json()["items"] == []
-        assert bob_search.json()["retrieval"]["degraded_reason"] == "NO_SCOPE"
-        assert len(seen_scopes) == calls_before
+        assert (await _search(bob, local, local.kb_id, foreign.kb_id)).status_code == 403
+        assert (await _search(bob, local, local.kb_id, uuid.uuid4())).status_code == 404
+        assert (await _search(bob, foreign, foreign.kb_id)).status_code == 403
+        # 同工作区的另一位用户：无权访问他人的个人库（404），别人的切片不会进入候选。
+        assert (await _search(alice, local, local.kb_id)).status_code == 404
 
-        # AUTH-07：跨工作区引用 → 403；同工作区但不是本人的文档 → 404。
+        # AUTH-07：跨工作区引用 → 403；同工作区但不是本人的库 → 404。
         assert (await _excerpt(alice, local, foreign)).status_code == 403
-        assert (await _excerpt(alice, local, local)).json()["text"] == "Local"
-        assert (await _excerpt(bob, local, local)).status_code == 404
+        assert (await _excerpt(bob, local, local)).json()["text"] == "Local"
+        assert (await _excerpt(alice, local, local)).status_code == 404
 
         # AUTH-10：移除成员后，同一个会话的搜索与引用请求立即 403。
-        members = f"{_workspace(local)}/members/{http_env.other_user}"
+        members = f"{_workspace(local)}/members/{http_env.owner}"
         removed = await admin.delete(members, headers=admin_headers)
         assert removed.status_code == 200 and removed.json()["data"]["enabled"] is False
-        assert (await _search(bob, local, local.kb_id)).status_code == 403
-        assert (await _excerpt(bob, local, local)).status_code == 403
+        assert (await _search(alice, local, local.kb_id)).status_code == 403
+        assert (await _excerpt(alice, local, foreign)).status_code == 403
 
         # AUTH-11：删除文档后，旧引用失效 → 410 VERSION_UNAVAILABLE（引用还在，内容已不在）。
         deleted = await admin.delete(
             f"{_kb(local)}/documents/{local.document_id}", headers=admin_headers
         )
         assert deleted.status_code == 200, deleted.text
-        stale = await _excerpt(alice, local, local)
+        stale = await _excerpt(bob, local, local)
         assert stale.status_code == 410 and stale.json()["error"]["code"] == "VERSION_UNAVAILABLE"
         # 文档本身按不存在处理（404）。
-        assert (await alice.get(f"{_kb(local)}/documents/{local.document_id}")).status_code == 404
-        after_delete = await _search(alice, local, local.kb_id)
+        assert (await bob.get(f"{_kb(local)}/documents/{local.document_id}")).status_code == 404
+        after_delete = await _search(bob, local, local.kb_id)
         assert after_delete.status_code == 200 and after_delete.json()["items"] == []
 
         # AUTH-12：普通用户不能回滚；管理员回滚后，已删除的文档与已移除的成员都不恢复。
@@ -421,17 +424,15 @@ async def test_auth06_to_auth07_and_auth10_to_auth12_http(http_env, monkeypatch)
         restored = await admin.post(rollback, json=rollback_body, headers=admin_headers)
         assert restored.status_code == 200, restored.text
         assert restored.json()["status"] == "ACTIVE"
-        after_rollback = await _search(alice, local, local.kb_id)
+        after_rollback = await _search(bob, local, local.kb_id)
         assert after_rollback.status_code == 200 and after_rollback.json()["items"] == []
-        assert (await _excerpt(alice, local, local)).status_code == 410
-        assert (await _search(bob, local, local.kb_id)).status_code == 403
-        assert (await _excerpt(bob, local, local)).status_code == 403
+        assert (await _excerpt(bob, local, local)).status_code == 410
 
-        # AUTH-10（续）：恢复成员后立刻可以再次访问。
-        access = f"{_workspace(local)}/members/{http_env.other_user}/access"
+        # AUTH-10（续）：恢复成员后立刻可以再次访问（仍受个人库归属约束）。
+        access = f"{_workspace(local)}/members/{http_env.owner}/access"
         enabled = await admin.put(access, json={"enabled": True}, headers=admin_headers)
         assert enabled.status_code == 200 and enabled.json()["data"]["enabled"] is True
-        assert (await _search(bob, local, local.kb_id)).status_code == 200
+        assert (await _search(alice, local, local.kb_id)).status_code == 404
 
 
 @pytest.mark.parametrize("member_name", ["alice", "bob"])

@@ -41,9 +41,11 @@ class ContentReaderAdapter(ContentReader):
         session_factory: sessionmaker[AsyncSession],
         *,
         read_version_text: Callable[[uuid.UUID, uuid.UUID], Awaitable[str]] | None = None,
-        # 按 (workspace_id, chunk_id) 取精确切片正文与 locator，由装配层注入。
+        # 按 (workspace_id, version_id, chunk_id) 取精确切片正文与 locator，由装配层注入。
         # 为 None 时退回整篇全文，保证接线前 master 不会变红。
-        read_chunk: Callable[[uuid.UUID, uuid.UUID], Awaitable[tuple[str, SourceLocator] | None]]
+        read_chunk: Callable[
+            [uuid.UUID, uuid.UUID, uuid.UUID], Awaitable[tuple[str, SourceLocator] | None]
+        ]
         | None = None,
     ) -> None:
         self._session_factory = session_factory
@@ -102,7 +104,10 @@ class ContentReaderAdapter(ContentReader):
             text_content = ""
             locator = SourceLocator(kind="SECTION", section_path=[doc.title])
             if self._read_chunk is not None:
-                record = await self._read_chunk(ctx.workspace_id, source_ref.chunk_id)
+                # 传 version_id 让切片读取校验 chunk 归属，避免跨版本/跨文档读取。
+                record = await self._read_chunk(
+                    ctx.workspace_id, version.version_id, source_ref.chunk_id
+                )
                 if record is not None:
                     text_content, locator = record
                 elif self._read_version_text is not None:

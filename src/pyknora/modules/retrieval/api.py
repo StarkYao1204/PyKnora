@@ -25,6 +25,10 @@ from pyknora.contracts.retrieval import (
     EmbeddingMigrationView,
     Evidence,
     GenerationView,
+    IndexBuildSettings,
+    IndexRebuildPlan,
+    RetrievalQuerySettings,
+    RetrievalSettingsView,
     ValidationReport,
 )
 from pyknora.modules.retrieval.generation_activation import GenerationActivationService
@@ -42,11 +46,19 @@ router = APIRouter(prefix="/workspaces/{workspace_id}/retrieval", tags=["retriev
 
 def _settings_service(request: Request) -> RetrievalSettingsService:
     settings = request.app.state.settings
+    container = request.app.state.container
     return RetrievalSettingsService(
-        request.app.state.container.session_factory,
-        default_top_k=settings.retrieval_top_k,
-        default_min_score=settings.retrieval_min_score,
-        default_rrf_min_score=settings.retrieval_rrf_min_score,
+        container.session_factory,
+        defaults=RetrievalQuerySettings(
+            top_k=settings.retrieval_top_k,
+            candidate_pool=settings.retrieval_candidate_pool,
+            rrf_k=settings.retrieval_rrf_k,
+            min_score=settings.retrieval_min_score,
+            rrf_min_score=settings.retrieval_rrf_min_score,
+            rerank_top_n=settings.retrieval_rerank_top_n,
+            rerank_relative_floor=settings.retrieval_rerank_relative_floor,
+        ),
+        audit=getattr(container, "audit", None),
     )
 
 
@@ -93,15 +105,16 @@ async def authorized_search(
     """权限前置过滤的授权混合检索（FR-S1-05）。"""
     await authz.require_kbs(ctx, body.kb_ids, GrantLevel.READ)
     container = request.app.state.container
-    default_top_k, min_score, rrf_min_score = await _settings_service(request).get(ctx.workspace_id)
+    view = await _settings_service(request).get(ctx.workspace_id)
+    query = view.query
     outcome = await container.authorized_search_with_trace(
         ctx,
         body.kb_ids,
         body.query,
-        top_k=body.top_k or default_top_k,
-        min_score=min_score,
-        rrf_min_score=rrf_min_score,
-        mode=body.mode,
+        top_k=body.top_k or query.top_k,
+        min_score=query.min_score,
+        rrf_min_score=query.rrf_min_score,
+        mode=body.mode or query.default_mode,
     )
     return SearchResponse(
         query=body.query,
@@ -200,23 +213,13 @@ async def list_generations(
     ]
 
 
-class RetrievalSettingsView(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    top_k: int = Field(ge=1, le=50)
-    min_score: float = Field(ge=0.0, le=1.0)
-    # 纯 RRF 模式阈值（精排未启用或降级时生效）。
-    rrf_min_score: float = Field(default=0.0, ge=0.0, le=1.0)
-
-
 @router.get("/settings", response_model=RetrievalSettingsView)
 async def get_retrieval_settings(
     request: Request,
     ctx: Annotated[AuthContext, Depends(current_context)],
 ) -> RetrievalSettingsView:
-    """获取当前工作区检索参数（top_k、精排阈值 min_score、纯 RRF 阈值）。"""
-    top_k, min_score, rrf_min_score = await _settings_service(request).get(ctx.workspace_id)
-    return RetrievalSettingsView(top_k=top_k, min_score=min_score, rrf_min_score=rrf_min_score)
+    """获取当前工作区检索参数（查询期 + 索引期 + 是否需要重建）。"""
+    return await _settings_service(request).get(ctx.workspace_id)
 
 
 @router.put(
@@ -229,14 +232,43 @@ async def update_retrieval_settings(
     request: Request,
     ctx: Annotated[AuthContext, Depends(require_admin)],
 ) -> RetrievalSettingsView:
-    """管理员配置当前工作区的检索参数。"""
-    top_k, min_score, rrf_min_score = await _settings_service(request).set(
-        ctx.workspace_id,
-        top_k=body.top_k,
-        min_score=body.min_score,
-        rrf_min_score=body.rrf_min_score,
-    )
-    return RetrievalSettingsView(top_k=top_k, min_score=min_score, rrf_min_score=rrf_min_score)
+    """管理员配置当前工作区的检索参数；查询期立即生效，索引期需重建。"""
+    return await _settings_service(request).set(ctx, body)
+
+
+class StartRebuildRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kb_id: uuid.UUID
+    # 不传时使用当前工作区已保存的索引期参数。
+    settings: IndexBuildSettings | None = None
+
+
+@router.post(
+    "/index-rebuilds",
+    response_model=IndexRebuildPlan,
+    dependencies=[Depends(require_csrf)],
+)
+async def start_index_rebuild(
+    body: StartRebuildRequest,
+    request: Request,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+    authz: Annotated[AuthzPort, Depends(get_authz)],
+) -> IndexRebuildPlan:
+    """按索引期参数发起全量重建；完成后自动激活候选代次。"""
+    await authz.require_kbs(ctx, [body.kb_id], GrantLevel.MANAGE)
+    settings = body.settings or (await _settings_service(request).get(ctx.workspace_id)).index
+    return await request.app.state.container.index_rebuild.start(ctx, body.kb_id, settings)
+
+
+@router.get("/index-rebuilds/{plan_id}", response_model=IndexRebuildPlan)
+async def get_index_rebuild(
+    plan_id: uuid.UUID,
+    request: Request,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+) -> IndexRebuildPlan:
+    """查询索引重建进度与失败原因。"""
+    return await request.app.state.container.index_rebuild.get(ctx, plan_id)
 
 
 class _BuildOnlyWriter:

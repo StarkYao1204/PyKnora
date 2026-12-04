@@ -13,13 +13,15 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.orm import sessionmaker
 
-from pyknora.contracts.enums import ModelType
+from pyknora.contracts.enums import JobType, ModelType
 from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.ingestion import ChunkPolicy
 from pyknora.contracts.knowledge import JobPayloadV1
@@ -114,6 +116,20 @@ class IngestionRuntime:
         self._vision = VisionProvider(self._model_config.get_runtime)
         self._min_valid_chars = settings.ocr_min_valid_chars if settings is not None else 20
 
+    def build_chunk_builder(self):
+        """索引重建用的「重解析 + 切片」构建器（复用同一套解析降级配置）。"""
+        from pyknora.modules.ingestion.rebuild import FileChunkBuilder
+
+        return FileChunkBuilder(
+            self._session_factory,
+            FileParser(
+                self._max_upload_bytes,
+                ocr=self._ocr,
+                vision=self._vision,
+                min_valid_chars=self._min_valid_chars,
+            ),
+        )
+
     def _embedding_provider(self) -> EmbeddingProvider:
         """真实 provider 读库里的生效配置（没有则回落环境变量）；装配层负责把字符串型号转成枚举。"""
 
@@ -162,10 +178,38 @@ class IngestionRuntime:
             index_cleanup=PostgresIndexWriter(connection_for, assert_current_attempt),
         )
 
+    async def _active_policy(self, payload: JobPayloadV1) -> ChunkPolicy:
+        """新上传使用当前生效代次的切片配置；没有代次时回落到默认策略。"""
+        if payload.kb_id is None:
+            return self._policy
+        try:
+            async with self._session_factory() as db:
+                fingerprint = await db.scalar(
+                    text(
+                        "SELECT config_fingerprint FROM index_generations "
+                        "WHERE workspace_id = :ws AND kb_id = :kb AND status = 'ACTIVE' "
+                        "LIMIT 1"
+                    ),
+                    {"ws": payload.workspace_id, "kb": payload.kb_id},
+                )
+        except Exception:  # noqa: BLE001 - 局部测试库可能没有代次表
+            fingerprint = None
+        if not isinstance(fingerprint, dict):
+            return self._policy
+        return ChunkPolicy(
+            chunk_size=int(fingerprint.get("chunk_size", self._policy.chunk_size)),
+            chunk_overlap=int(fingerprint.get("chunk_overlap", self._policy.chunk_overlap)),
+            strategy=self._policy.strategy,
+            max_chars=int(fingerprint.get("chunk_max_chars", self._policy.max_chars) or 0),
+        )
+
     async def run(self, payload: JobPayloadV1) -> TaskOutcome:
         """跑一次入库任务；结论里的 ``retry_scheduled`` / ``next_payload`` 交给投递方处理。"""
         handler = collect_handlers().get(payload.job_type.value)
         if handler is None:
             raise LookupError(f"没有注册任务处理器：{payload.job_type.value}")
         unit_of_work: UnitOfWork = SessionUnitOfWork(self._session_factory)
-        return await handler(payload, self.build_deps(payload), unit_of_work)
+        deps = self.build_deps(payload)
+        if payload.job_type is JobType.INGEST_FILE:
+            deps = replace(deps, policy=await self._active_policy(payload))
+        return await handler(payload, deps, unit_of_work)

@@ -11,7 +11,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pyknora.contracts.enums import ModelConfigStatus, ModelType
@@ -30,6 +30,15 @@ def decode_keyset(cursor: str) -> tuple[datetime, uuid.UUID]:
 
 
 class ModelConfigRepository:
+    async def lock_workspace(self, session: AsyncSession, workspace_id: uuid.UUID) -> None:
+        """串行化同一工作区的配置版本分配与启用（SQLite 不支持行锁时跳过）。"""
+        if session.get_bind().dialect.name == "sqlite":
+            return
+        await session.execute(
+            text("SELECT 1 FROM workspaces WHERE workspace_id = :ws FOR UPDATE"),
+            {"ws": workspace_id},
+        )
+
     async def next_version(
         self, session: AsyncSession, workspace_id: uuid.UUID, model_type: ModelType
     ) -> int:

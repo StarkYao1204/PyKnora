@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 META = "meta"
+STAGE = "stage"
 CITATIONS = "citations"
 DELTA = "delta"
 DONE = "done"

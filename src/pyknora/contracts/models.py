@@ -25,7 +25,12 @@ from pydantic import (
 )
 
 from pyknora.contracts.common import Time
-from pyknora.contracts.enums import ModelConfigStatus, ModelType
+from pyknora.contracts.enums import (
+    IndexConsistency,
+    ModelConfigSource,
+    ModelConfigStatus,
+    ModelType,
+)
 from pyknora.contracts.errors import FailureView
 from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.runtime import CancelSignal
@@ -63,6 +68,29 @@ class ModelConfigView(BaseModel):
 
 class ModelConfigSlotsView(BaseModel):
     items: list[ModelConfigView] = Field(default_factory=list)
+
+
+class EffectiveModelConfigView(BaseModel):
+    """某个用途当前实际生效的模型配置：区分服务器 env 与管理员手动配置。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model_type: ModelType
+    ready: bool
+    source: ModelConfigSource | None = None
+    model_config_id: uuid.UUID | None = None
+    config_version: int | None = None
+    provider: str | None = None
+    model_name: str | None = None
+    endpoint: str | None = None
+    probe: ProbeResult | None = None
+    # 仅 EMBEDDING：生效配置与当前索引代次指纹是否一致。
+    index_consistency: IndexConsistency | None = None
+    active_generation_id: uuid.UUID | None = None
+
+
+class EffectiveModelConfigsView(BaseModel):
+    items: list[EffectiveModelConfigView] = Field(default_factory=list)
 
 
 class ModelRuntime(BaseModel):

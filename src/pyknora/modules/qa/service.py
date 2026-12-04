@@ -17,13 +17,19 @@ from datetime import UTC, datetime
 from typing import Any
 
 from pyknora.contracts.retrieval import CitationView, Evidence
-from pyknora.modules.qa.events import CITATIONS, DELTA, DONE, ERROR, META
+from pyknora.modules.qa.citations import parse_markers
+from pyknora.modules.qa.events import CITATIONS, DELTA, DONE, ERROR, META, STAGE
 
-Persist = Callable[[str, str, list[dict[str, Any]], str], Awaitable[None]]
+Persist = Callable[[str, str, list[dict[str, Any]], str, str | None], Awaitable[None]]
 ChatStream = Callable[[str], AsyncIterator[str]]
 Validate = Callable[[str], Awaitable[list[CitationView]]]
 
 _REFUSAL = "当前授权知识库中未找到与问题相关的有效依据，无法回答。"
+_INSUFFICIENT = "检索到的内容与问题相关度不足，暂时无法给出可靠回答。"
+_STAGE_TEXT = {
+    "GENERATING": "正在生成回答…",
+    "VALIDATING": "正在核验引用…",
+}
 
 
 def _history_block(history: list[tuple[str, str]]) -> str:
@@ -51,22 +57,26 @@ async def stream_events(
     validate: Validate,
     deadline_at: datetime,
     max_output_tokens: int,
+    no_evidence_code: str = "NO_EVIDENCE",
+    skip_meta: bool = False,
+    emit_stages: bool = False,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     """产出 (event, data) 序列；调用方负责编码为 SSE 帧并结束运行。"""
-    yield (
-        META,
-        {
-            "run_id": str(run_id),
-            "conversation_id": str(conversation_id),
-            "budget": {
-                "deadline_at": deadline_at.isoformat(),
-                "max_output_tokens": max_output_tokens,
+    if not skip_meta:
+        yield (
+            META,
+            {
+                "run_id": str(run_id),
+                "conversation_id": str(conversation_id),
+                "budget": {
+                    "deadline_at": deadline_at.isoformat(),
+                    "max_output_tokens": max_output_tokens,
+                },
             },
-        },
-    )
+        )
 
     if not evidence:
-        await persist("COMPLETED", _REFUSAL, [], "NONE")
+        await persist("COMPLETED", _REFUSAL, [], "NONE", no_evidence_code)
         yield DELTA, {"text": _REFUSAL}
         yield CITATIONS, {"items": []}
         yield (
@@ -75,11 +85,15 @@ async def stream_events(
                 "run_id": str(run_id),
                 "status": "COMPLETED",
                 "answer_kind": "NONE",
+                "refusal_code": no_evidence_code,
                 "answer": _REFUSAL,
                 "usage": {"evidence": 0, "citation_count": 0, "output_chars": len(_REFUSAL)},
             },
         )
         return
+
+    if emit_stages:
+        yield (STAGE, {"stage": "GENERATING", "message": _STAGE_TEXT["GENERATING"]})
 
     blocks = [f"[{item.rank}] 标题：{item.title}\n内容：{item.text}" for item in evidence]
     user_prompt = (
@@ -103,7 +117,7 @@ async def stream_events(
             yield DELTA, {"text": piece}
     except Exception as exc:  # 模型/网络故障：终态 error，不再输出 delta
         answer = "".join(pieces)
-        await persist("FAILED", answer, [], "NONE")
+        await persist("FAILED", answer, [], "NONE", None)
         yield (
             ERROR,
             {
@@ -117,11 +131,14 @@ async def stream_events(
         return
 
     answer = "".join(pieces)
+    # 模型提前正常结束后再检查一次取消：避免“取消意图已落库但循环没来得及看到”被记为完成。
+    if not cancelled and cancel.is_cancelled():
+        cancelled = True
     status = "CANCELLED" if cancelled else ("TIMEOUT" if timed_out else "COMPLETED")
 
     # 取消且没有任何输出：保持空回答，类型记 NONE，不注入拒答文案。
     if status == "CANCELLED" and not answer:
-        await persist("CANCELLED", "", [], "NONE")
+        await persist("CANCELLED", "", [], "NONE", None)
         yield CITATIONS, {"items": []}
         yield (
             DONE,
@@ -129,16 +146,21 @@ async def stream_events(
                 "run_id": str(run_id),
                 "status": "CANCELLED",
                 "answer_kind": "NONE",
+                "refusal_code": None,
                 "answer": "",
                 "usage": {"evidence": len(evidence), "citation_count": 0, "output_chars": 0},
             },
         )
         return
 
+    if emit_stages:
+        yield (STAGE, {"stage": "VALIDATING", "message": _STAGE_TEXT["VALIDATING"]})
+
     citations = await validate(answer) if answer else []
     if not citations:
-        # 没有一条引用通过复核（含回答未标注引用）：终态拒答，前端按终态替换展示。
-        await persist(status, _REFUSAL, [], "REFUSAL")
+        # 区分「模型没给引用」与「引用全部失效」，前端据此解释拒答原因。
+        refusal_code = "NO_CITATION" if not parse_markers(answer) else "CITATIONS_INVALID"
+        await persist(status, _REFUSAL, [], "REFUSAL", refusal_code)
         yield CITATIONS, {"items": []}
         yield (
             DONE,
@@ -146,6 +168,7 @@ async def stream_events(
                 "run_id": str(run_id),
                 "status": status,
                 "answer_kind": "REFUSAL",
+                "refusal_code": refusal_code,
                 "answer": _REFUSAL,
                 "usage": {
                     "evidence": len(evidence),
@@ -158,7 +181,7 @@ async def stream_events(
 
     payload = [item.model_dump(mode="json") for item in citations]
     answer_kind = "ANSWER" if status == "COMPLETED" else "PARTIAL"
-    await persist(status, answer, payload, answer_kind)
+    await persist(status, answer, payload, answer_kind, None)
     yield CITATIONS, {"items": payload}
     yield (
         DONE,
@@ -166,6 +189,7 @@ async def stream_events(
             "run_id": str(run_id),
             "status": status,
             "answer_kind": answer_kind,
+            "refusal_code": None,
             "answer": answer,
             "usage": {
                 "evidence": len(evidence),

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from time import perf_counter
@@ -20,6 +21,8 @@ from pyknora.modules.retrieval.rerank import RerankCall, RerankOutcome, rerank_w
 if TYPE_CHECKING:
     from pyknora.contracts.knowledge import ActiveScope
     from pyknora.contracts.runtime import ExecutionBudget
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +71,10 @@ class RetrievalService:
         min_score: float = 0.0,
         rrf_min_score: float = 0.0,
         rerank_relative_floor: float = 0.0,
+        vector_weight: float = 1.0,
+        keyword_weight: float = 1.0,
+        rerank_enabled: bool = True,
+        rewrite: Callable[[str], Awaitable[str]] | None = None,
     ) -> None:
         if limit < 1:
             raise ValueError("检索结果数量上限必须为正")
@@ -77,20 +84,29 @@ class RetrievalService:
             raise ValueError("精排预算必须为正")
         if not 0.0 <= rerank_relative_floor <= 1.0:
             raise ValueError("精排相对下限必须落在 0~1 之间")
+        if vector_weight < 0 or keyword_weight < 0:
+            raise ValueError("路由权重不能为负")
+        if vector_weight == 0 and keyword_weight == 0:
+            raise ValueError("向量权重与关键词权重不能同时为 0")
         self._embed_query = embed_query
         self._recall = recall
         self._read_excerpt = read_excerpt
         self._limit = limit
-        self._rerank = rerank
+        self._rerank = rerank if rerank_enabled else None
         self._rrf_k = rrf_k
         self._rerank_timeout_s = rerank_timeout_s
         # 两个阈值量纲不同：精排为 0~1 相关度，降级为 1/(k+rank) 的 RRF 分。
         self._min_score = min_score
         self._rrf_min_score = rrf_min_score
         self._rerank_relative_floor = rerank_relative_floor
-        # 精排需要原文，读取条数随之放大，上限仍受候选池约束。
+        self._vector_weight = vector_weight
+        self._keyword_weight = keyword_weight
+        self._rewrite = rewrite
+        # 精排需要原文，读取条数随之放大；关闭精排时只读 top_k，避免无意义读取。
         pool = max(candidate_pool, limit)
-        self._read_limit = min(pool, max(rerank_top_n, limit)) if rerank is not None else limit
+        self._read_limit = (
+            min(pool, max(rerank_top_n, limit)) if self._rerank is not None else limit
+        )
 
     async def hybrid_search(
         self, scope: ActiveScope, query: str, budget: ExecutionBudget
@@ -121,6 +137,14 @@ class RetrievalService:
         if not query or not auth.kb_ids or auth.action != "READ":
             return stopped("NO_SCOPE")
 
+        if self._rewrite is not None:
+            try:
+                rewritten = (await self._rewrite(query)).strip()
+                if rewritten:
+                    query = rewritten
+            except Exception:  # noqa: BLE001 - 改写失败回退原查询，不影响问答
+                logger.warning("查询改写失败，回退原查询", exc_info=True)
+
         batch = await self._embed_query(scope, query, budget)
         if len(batch.vectors) != 1:
             raise ValueError("检索只接受一个问题向量")
@@ -133,7 +157,12 @@ class RetrievalService:
             for hit in hits
             if hit.source.workspace_id == workspace_id and hit.source.kb_id in allowed_kbs
         ]
-        fused = fuse_hits(scoped_hits, k=self._rrf_k)
+        fused = fuse_hits(
+            scoped_hits,
+            k=self._rrf_k,
+            vector_weight=self._vector_weight,
+            keyword_weight=self._keyword_weight,
+        )
         if not fused:
             return stopped("NO_CANDIDATES")
         rrf_scores = dict(fused)

@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import sessionmaker
 
 from pyknora.app.audit import BestEffortAudit
+from pyknora.app.index_rebuild_runtime import IndexRebuildRuntime
 from pyknora.app.ingest_runtime import IngestionRuntime
 from pyknora.app.migration_runtime import EmbeddingMigrationRuntime
 from pyknora.contracts.enums import GrantLevel, JobType, ModelType
@@ -25,14 +26,18 @@ from pyknora.contracts.errors import DomainError, ErrorCode
 from pyknora.contracts.identity import AuthContext, AuthzPort
 from pyknora.contracts.knowledge import SourceLocator, SourceRef
 from pyknora.contracts.models import ModelConfigPort
-from pyknora.contracts.retrieval import ConfigFingerprint, Evidence, GenerationRef
+from pyknora.contracts.retrieval import (
+    ConfigFingerprint,
+    Evidence,
+    GenerationRef,
+    RetrievalQuerySettings,
+)
 from pyknora.contracts.runtime import AuditPort, ExecutionBudget, RunPort
 from pyknora.modules.identity.accounts.rate_limit import LoginRateLimiter
 from pyknora.modules.identity.accounts.registration import RegistrationService
 from pyknora.modules.identity.accounts.service import IdentityService
 from pyknora.modules.identity.adapters.authz import AuthzAdapter
 from pyknora.modules.identity.tenancy.service import TenancyService
-from pyknora.modules.ingestion.assembly import DEFAULT_CHUNK_CHARS, DEFAULT_CHUNK_OVERLAP_CHARS
 from pyknora.modules.ingestion.chunk_store import ChunkStore
 from pyknora.modules.ingestion.cleanup import CleanupScheduler
 from pyknora.modules.ingestion.maintenance import JobMaintenance
@@ -61,6 +66,7 @@ from pyknora.modules.retrieval.service import (
     RetrievalService,
     RetrievalTrace,
 )
+from pyknora.modules.retrieval.settings_service import RetrievalSettingsService
 from pyknora.modules.runtime.adapters.run import RunAdapter
 from pyknora.modules.runtime.service import RuntimeControlService
 from pyknora.settings import Settings
@@ -107,6 +113,10 @@ class Container:
     kb_scope: KnowledgeScopeAdapter
     # 换 Embedding 配置的索引迁移（D8）。
     embedding_migration: EmbeddingMigrationRuntime
+    # 索引期参数变化的完整重建（重解析/切片/嵌入并切换代次）。
+    index_rebuild: IndexRebuildRuntime
+    # 工作区检索参数（查询期 + 索引期）。
+    retrieval_settings: RetrievalSettingsService
 
     async def authorized_search(
         self,
@@ -141,11 +151,24 @@ class Container:
         min_score: float | None = None,
         rrf_min_score: float | None = None,
         mode: str = "hybrid",
+        settings: RetrievalQuerySettings | None = None,
+        rewrite: Any = None,
     ) -> RetrievalOutcome:
         """授权混合检索的完整结果，附带融合与精排的诊断信息。"""
         scope = await self.authz.require_kbs(ctx, kb_ids, GrantLevel.READ)
         active_scope = await self.content_reader.active_scope(scope, tx=None)
-        settings = self.settings
+        runtime_settings = self.settings
+        query_settings = settings or RetrievalQuerySettings(
+            top_k=top_k,
+            candidate_pool=runtime_settings.retrieval_candidate_pool,
+            rrf_k=runtime_settings.retrieval_rrf_k,
+            min_score=(runtime_settings.retrieval_min_score if min_score is None else min_score),
+            rrf_min_score=(
+                runtime_settings.retrieval_rrf_min_score if rrf_min_score is None else rrf_min_score
+            ),
+            rerank_top_n=runtime_settings.retrieval_rerank_top_n,
+            rerank_relative_floor=runtime_settings.retrieval_rerank_relative_floor,
+        )
         if not active_scope.active_version_ids:
             return RetrievalOutcome(
                 evidence=[],
@@ -207,7 +230,7 @@ class Container:
             recall = PostgresRecall(
                 conn,
                 active_versions_for,
-                candidate_limit=max(top_k * 2, settings.retrieval_candidate_pool),
+                candidate_limit=max(top_k * 2, query_settings.candidate_pool),
                 vector_only=(mode == "vector"),
             )
             service = RetrievalService(
@@ -216,19 +239,21 @@ class Container:
                 read_excerpt,
                 limit=top_k,
                 rerank=self.rerank_provider,
-                rrf_k=settings.retrieval_rrf_k,
-                candidate_pool=settings.retrieval_candidate_pool,
-                rerank_top_n=settings.retrieval_rerank_top_n,
+                rrf_k=query_settings.rrf_k,
+                candidate_pool=query_settings.candidate_pool,
+                rerank_top_n=query_settings.rerank_top_n,
                 # 检索预算与 HTTP 客户端超时取小者，避免「配了 30 秒实际只有 3 秒」的错觉
                 rerank_timeout_s=min(
-                    settings.retrieval_rerank_timeout_ms, settings.rerank_timeout_ms
+                    runtime_settings.retrieval_rerank_timeout_ms, runtime_settings.rerank_timeout_ms
                 )
                 / 1000.0,
-                min_score=settings.retrieval_min_score if min_score is None else min_score,
-                rrf_min_score=(
-                    settings.retrieval_rrf_min_score if rrf_min_score is None else rrf_min_score
-                ),
-                rerank_relative_floor=settings.retrieval_rerank_relative_floor,
+                min_score=query_settings.min_score,
+                rrf_min_score=query_settings.rrf_min_score,
+                rerank_relative_floor=query_settings.rerank_relative_floor,
+                vector_weight=query_settings.vector_weight,
+                keyword_weight=query_settings.keyword_weight,
+                rerank_enabled=query_settings.rerank_enabled,
+                rewrite=rewrite,
             )
             budget = ExecutionBudget(
                 deadline_at=datetime.now(UTC) + timedelta(seconds=30),
@@ -256,6 +281,28 @@ class Container:
             logger.debug("问答消息恢复跳过", exc_info=True)
         return stats
 
+    async def rewrite_query(
+        self, ctx: AuthContext, query: str, history: list[tuple[str, str]]
+    ) -> str:
+        """可选查询改写：失败由检索服务回退原查询；这里只负责一次受控模型调用。"""
+        history_block = ""
+        if history:
+            history_block = (
+                "此前对话：\n"
+                + "\n".join(f"{role}：{content}" for role, content in history[-6:])
+                + "\n\n"
+            )
+        answer, _ = await self.chat_provider.generate_answer(
+            ctx,
+            system_prompt=(
+                "你是检索查询改写器。把用户问题改写成适合知识库检索的简短查询，"
+                "只输出改写后的查询本身，不要解释、不要引号、不要换行。"
+            ),
+            user_prompt=f"{history_block}用户问题：{query}",
+        )
+        first_line = answer.strip().splitlines()[0] if answer.strip() else query
+        return first_line.strip().strip('"“”')[:300] or query
+
     async def ensure_default_generation(self, ctx: AuthContext, kb_id: uuid.UUID) -> uuid.UUID:
         """保证知识库有生效索引代次（首次上传时自动创建 G1），返回其 ID。
 
@@ -272,12 +319,19 @@ class Container:
                 ErrorCode.NOT_FOUND,
                 "该工作区尚未配置 Embedding 模型：请先在模型配置中添加并启用，或通过环境变量配置。",
             ) from exc
-        raw_fp = f"g1:{ctx.workspace_id}:{kb_id}:{runtime.model_config_id}:{DEFAULT_CHUNK_CHARS}:{DEFAULT_CHUNK_OVERLAP_CHARS}:v1"
+        index_settings = (await self.retrieval_settings.get(ctx.workspace_id)).index
+        embedding_config_id = index_settings.embedding_config_id or runtime.model_config_id
+        raw_fp = (
+            f"g1:{ctx.workspace_id}:{kb_id}:{embedding_config_id}:"
+            f"{index_settings.chunk_size}:{index_settings.chunk_overlap}:"
+            f"{index_settings.max_chars}:{index_settings.preprocessing_version}"
+        )
         fingerprint = ConfigFingerprint(
-            chunk_size=DEFAULT_CHUNK_CHARS,
-            chunk_overlap=DEFAULT_CHUNK_OVERLAP_CHARS,
-            embedding_config_id=runtime.model_config_id,
-            preprocessing_version="v1",
+            chunk_size=index_settings.chunk_size,
+            chunk_overlap=index_settings.chunk_overlap,
+            chunk_max_chars=index_settings.max_chars,
+            embedding_config_id=embedding_config_id,
+            preprocessing_version=index_settings.preprocessing_version,
             fingerprint_sha256=hashlib.sha256(raw_fp.encode()).hexdigest(),
         )
         async with self.session_factory() as db:
@@ -317,12 +371,17 @@ class _InlineDispatcher:
     def __init__(self) -> None:
         self.ingestion: IngestionRuntime | None = None
         self.migration: EmbeddingMigrationRuntime | None = None
+        self.rebuild: IndexRebuildRuntime | None = None
 
     async def run(self, payload: object) -> object:
         if getattr(payload, "job_type", None) is JobType.MIGRATE_EMBEDDING:
             if self.migration is None:
                 raise RuntimeError("迁移运行时尚未装配")
             return await self.migration.run(payload)  # type: ignore[arg-type]
+        if getattr(payload, "job_type", None) is JobType.REBUILD_INDEX:
+            if self.rebuild is None:
+                raise RuntimeError("索引重建运行时尚未装配")
+            return await self.rebuild.run(payload)  # type: ignore[arg-type]
         if self.ingestion is None:
             raise RuntimeError("入库运行时尚未装配")
         return await self.ingestion.run(payload)  # type: ignore[arg-type]
@@ -387,9 +446,19 @@ def build_container(settings: Settings, *, celery_app: Any | None = None) -> Con
         embedder=ingestion._embedding_provider(),
         queue=ingestion_queue,
     )
-    # 回填内联分发目标：此后 inline 模式可执行入库与迁移两类任务。
+    index_rebuild = IndexRebuildRuntime(
+        session_factory,
+        model_config=model_config,
+        authz=authz,
+        chunk_store=chunk_store,
+        chunk_builder=ingestion.build_chunk_builder(),
+        embedder=ingestion._embedding_provider(),
+        queue=ingestion_queue,
+    )
+    # 回填内联分发目标：此后 inline 模式可执行入库、迁移与重建三类任务。
     inline_dispatcher.ingestion = ingestion
     inline_dispatcher.migration = embedding_migration
+    inline_dispatcher.rebuild = index_rebuild
 
     async def _read_version_text(workspace_id: uuid.UUID, version_id: uuid.UUID) -> str:
         """整篇原文：只在切片缺失时（切片存储上线前入库的历史数据）兜底。"""
@@ -419,7 +488,11 @@ def build_container(settings: Settings, *, celery_app: Any | None = None) -> Con
         ),
         tenancy=TenancyService(session_factory, audit=audit),
         model_config_service=ModelConfigService(
-            session_factory, master_key, settings.master_key_version, audit=audit
+            session_factory,
+            master_key,
+            settings.master_key_version,
+            audit=audit,
+            runtime_lookup=model_config.get_runtime,
         ),
         runtime_control=RuntimeControlService(session_factory),
         knowledge=KnowledgeService(session_factory, authz, audit=audit, maintenance=cleanup),
@@ -440,4 +513,18 @@ def build_container(settings: Settings, *, celery_app: Any | None = None) -> Con
         job_maintenance=JobMaintenance(session_factory, version_status),
         kb_scope=kb_scope,
         embedding_migration=embedding_migration,
+        index_rebuild=index_rebuild,
+        retrieval_settings=RetrievalSettingsService(
+            session_factory,
+            defaults=RetrievalQuerySettings(
+                top_k=settings.retrieval_top_k,
+                candidate_pool=settings.retrieval_candidate_pool,
+                rrf_k=settings.retrieval_rrf_k,
+                min_score=settings.retrieval_min_score,
+                rrf_min_score=settings.retrieval_rrf_min_score,
+                rerank_top_n=settings.retrieval_rerank_top_n,
+                rerank_relative_floor=settings.retrieval_rerank_relative_floor,
+            ),
+            audit=audit,
+        ),
     )

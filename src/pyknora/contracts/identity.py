@@ -104,6 +104,14 @@ class MemberView(BaseModel):
     created_at: Time
 
 
+class KbAccess(BaseModel):
+    """知识库归属信息：普通用户只能访问 owner_user_id 是自己的库，管理员不受限。"""
+
+    kb_id: uuid.UUID
+    workspace_id: uuid.UUID
+    owner_user_id: uuid.UUID | None = None
+
+
 @runtime_checkable
 class AuthzPort(Protocol):
     def resolve(
@@ -137,7 +145,13 @@ class ChatScopePort(Protocol):
 
 @runtime_checkable
 class KnowledgeScopePort(Protocol):
-    """鉴权层用来分辨「库不存在」与「库属于别的工作区」的只读端口。"""
+    """鉴权层用来分辨「库不存在」「库属于别的工作区」「库归属人」的只读端口。"""
+
+    def find_kb_access(
+        self,
+        kb_ids: Sequence[uuid.UUID],
+        tx: object | None = None,
+    ) -> Awaitable[dict[uuid.UUID, KbAccess]]: ...
 
     def find_active_kbs(
         self,

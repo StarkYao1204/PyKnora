@@ -188,16 +188,16 @@ async def test_cannot_register_versions_for_someone_elses_document(
     assert admin_version.document_id == doc.document_id
 
 
-async def test_version_judge_recognizes_documents_per_uploader(
+async def test_version_judge_recognizes_documents_per_kb_owner(
     doc_service, authz, make_kb, session_factory
 ) -> None:
-    """版本判定按「上传者 + 知识库 + 文件名」：别人的同名文档不会被当成自己的旧版本。"""
+    """版本判定按「知识库归属人 + 知识库 + 文件名」：同一个个人库内识别同一文档。"""
     judge = KnowledgeVersionJudge()
     publisher = KnowledgePublisher()
     admin = make_ctx()
     alice, bob = _user(admin), _user(admin)
     await _workspace(authz, admin, alice, bob)
-    kb = await make_kb(admin)
+    kb = await make_kb(admin, name="alice 的个人库", owner_user_id=alice.actor_id)
 
     async def judge_for(ctx, content_hash):
         async with session_factory() as db:
@@ -224,15 +224,20 @@ async def test_version_judge_recognizes_documents_per_uploader(
         )
         await db.commit()
 
-    # 同一个人：同内容 UNCHANGED，不同内容 CHANGED。
+    # 同内容 UNCHANGED，不同内容 CHANGED。
     assert (await judge_for(alice, HASH_V1)).verdict is VersionVerdict.UNCHANGED
     changed = await judge_for(alice, HASH_V2)
     assert changed.verdict is VersionVerdict.CHANGED and changed.document_id == a_doc.document_id
-    # 另一个用户上传同名同内容的文件：对这个人来说是全新的文档。
-    assert (await judge_for(bob, HASH_V1)).verdict is VersionVerdict.NEW
-    assert (await judge_for(bob, HASH_V1)).document_id is None
-    # 管理员上传同名文件也不会变成 alice 文档的新版本。
-    assert (await judge_for(admin, HASH_V2)).verdict is VersionVerdict.NEW
+    # 管理员代传到用户库：命中的也是库归属人的文档（生成用户的新版本）。
+    admin_changed = await judge_for(admin, HASH_V2)
+    assert admin_changed.verdict is VersionVerdict.CHANGED
+    assert admin_changed.document_id == a_doc.document_id
+    # 另一个库（bob 的个人库）里的同名文件是全新的文档。
+    bob_kb = await make_kb(admin, name="bob 的个人库", owner_user_id=bob.actor_id)
+    async with session_factory() as db:
+        assert (
+            await judge.judge_version(bob, bob_kb.kb_id, "policy.md", HASH_V1, db)
+        ).verdict is VersionVerdict.NEW
 
 
 async def _published(doc_service, publisher, session_factory, ctx, kb_id, title, content_hash):

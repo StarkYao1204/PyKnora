@@ -13,6 +13,7 @@ PDF 魔数 → DOCX 压缩包成员 → HTML 标签特征 → 其余按 UTF-8 �
 from __future__ import annotations
 
 import io
+import logging
 import re
 import zipfile
 from collections.abc import Awaitable, Callable
@@ -55,6 +56,8 @@ _IMAGE_MAGIC: tuple[tuple[bytes, str], ...] = (
 # 页间分隔：PDF 各页文本用两个换行拼接，保证「上一页末行」与「下一页首行」不会被
 # 拼成同一行，否则行号锚点会跨页错位。
 _PAGE_SEPARATOR = "\n\n"
+
+logger = logging.getLogger(__name__)
 
 
 class ParseError(ValueError):
@@ -294,13 +297,21 @@ class FileParser(DocumentParser):
         try:
             for index in range(len(document)):
                 page_no = index + 1
-                page = document[index]
-                native = _pdf_native_text(page, page_no)
-                if valid_char_count(native) >= self._min_valid_chars:
-                    text, source = native, RecognitionSource.NATIVE
-                else:
-                    image = _render_pdf_page(page, page_no)
-                    text, source = await self._recognize(ctx, image, page_no=page_no, report=report)
+                try:
+                    page = document[index]
+                    native = _pdf_native_text(page, page_no)
+                    if valid_char_count(native) >= self._min_valid_chars:
+                        text, source = native, RecognitionSource.NATIVE
+                    else:
+                        image = _render_pdf_page(page, page_no)
+                        text, source = await self._recognize(
+                            ctx, image, page_no=page_no, report=report
+                        )
+                except Exception as exc:  # noqa: BLE001 - 单页失败不拖垮整篇
+                    logger.warning(
+                        "PDF 第 %s 页解析失败，已跳过该页：%s", page_no, exc, exc_info=True
+                    )
+                    continue
                 if not text:
                     continue
                 pages.append(

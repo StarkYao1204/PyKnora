@@ -29,8 +29,9 @@ class FakeRetrievalPort:
         scope: ActiveScope,
         query: str,
         budget: ExecutionBudget,
+        settings: object | None = None,
     ) -> list[Evidence]:
-        del budget
+        del budget, settings
         self._faults.maybe_trigger("RetrievalPort", "hybrid_search")
         ws_id = scope.scope.context.workspace_id
         allowed_kbs = set(scope.scope.kb_ids)

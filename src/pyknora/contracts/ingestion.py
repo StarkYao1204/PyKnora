@@ -8,13 +8,25 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from typing import Literal, Protocol, Self, runtime_checkable
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from pyknora.contracts.common import Time
 from pyknora.contracts.enums import IngestStage, JobStatus, RecognitionSource, SourceType
 from pyknora.contracts.identity import AuthContext
+
+CHUNK_ID_NAMESPACE = UUID("9c4f2a1e-7b3d-4f60-9a2c-1d5e8f7b6a43")
+
+
+def chunk_id_for(generation_id: UUID | None, version_id: UUID, chunk_no: int) -> UUID:
+    """切片 ID 的稳定推导：给了代次时按「代次 + 版本 + 序号」隔离。"""
+    seed = (
+        f"{generation_id}:{version_id}:{chunk_no}"
+        if generation_id is not None
+        else f"{version_id}:{chunk_no}"
+    )
+    return uuid5(CHUNK_ID_NAMESPACE, seed)
 
 
 class ParsedPage(BaseModel):
@@ -51,6 +63,9 @@ class UploadAcceptedResponse(BaseModel):
     version_id: UUID
     content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     job_status: Literal["QUEUED", "SKIPPED"]
+    # 本次受理对应的版本号与是否新建版本（复用旧版本时为 false）。
+    version_no: StrictInt | None = Field(default=None, ge=1)
+    is_new_version: bool = False
 
 
 class JobStatusView(BaseModel):

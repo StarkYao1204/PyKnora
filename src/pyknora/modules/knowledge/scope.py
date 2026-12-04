@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from sqlalchemy.orm import sessionmaker
 
+from pyknora.contracts.identity import KbAccess
 from pyknora.modules.knowledge.models import KnowledgeBase
 from pyknora.shared.db.transaction import Transaction
 
@@ -35,6 +36,33 @@ class KnowledgeScopeAdapter:
                 yield session
         else:
             raise TypeError(f"不支持的 tx 类型：{type(tx).__name__}")
+
+    async def find_kb_access(
+        self,
+        kb_ids: Sequence[uuid.UUID],
+        tx: object | None = None,
+    ) -> dict[uuid.UUID, KbAccess]:
+        """返回存在且未删除的库及其工作区/归属人；供鉴权判断 403/404 与个人库边界。"""
+        wanted = list(dict.fromkeys(kb_ids))
+        if not wanted:
+            return {}
+        async with self._session(tx) as session:
+            rows = (
+                await session.execute(
+                    select(
+                        KnowledgeBase.kb_id,
+                        KnowledgeBase.workspace_id,
+                        KnowledgeBase.owner_user_id,
+                    ).where(
+                        KnowledgeBase.kb_id.in_(wanted),
+                        KnowledgeBase.deleted_at.is_(None),
+                    )
+                )
+            ).all()
+        return {
+            kb_id: KbAccess(kb_id=kb_id, workspace_id=workspace_id, owner_user_id=owner_user_id)
+            for kb_id, workspace_id, owner_user_id in rows
+        }
 
     async def find_active_kbs(
         self,

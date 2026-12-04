@@ -26,7 +26,10 @@ const documents = ref<DocRow[]>([]);
 const loading = ref(false);
 const uploadOpen = ref(false);
 const editOpen = ref(false);
-const editForm = ref({ name: "", description: "" });
+const editMode = ref<"create" | "edit">("edit");
+const editForm = ref({ name: "", description: "", owner_user_id: "" });
+const ownerNames = ref<Record<string, string>>({});
+const memberList = ref<Array<{ user_id: string; name: string }>>([]);
 const versionsOpen = ref(false);
 const versions = ref<any[]>([]);
 const versionsTitle = ref("");
@@ -56,6 +59,11 @@ const counts = computed(() => ({
 
 const canBatch = computed(() => auth.isAdmin && checked.value.size > 0 && !batchBusy.value);
 
+const availableOwners = computed(() => {
+  const owned = new Set(kbs.value.map((kb) => kb.owner_user_id).filter(Boolean));
+  return memberList.value.filter((member) => !owned.has(member.user_id));
+});
+
 onMounted(async () => {
   await loadKbs();
   loadReadiness();
@@ -72,11 +80,40 @@ async function loadReadiness() {
 
 async function loadKbs() {
   try {
+    if (!auth.isAdmin) {
+      // 个人知识库：首次进入时自动创建，列表只会有自己这一个库。
+      try {
+        await api.ensurePersonalKb(auth.workspaceId);
+      } catch {
+        /* 由后续列表错误统一提示 */
+      }
+    }
     kbs.value = await api.kbs(auth.workspaceId);
+    if (auth.isAdmin) await loadOwnerNames();
     if (!selectedKbId.value && kbs.value.length) selectedKbId.value = kbs.value[0].kb_id;
     if (selectedKbId.value) await loadDocuments();
   } catch (err: any) {
     toast.err(err?.message || "加载知识库失败");
+  }
+}
+
+async function loadOwnerNames() {
+  try {
+    const page = await api.members(auth.workspaceId);
+    const map: Record<string, string> = {};
+    const list: Array<{ user_id: string; name: string }> = [];
+    for (const item of page?.items || []) {
+      const id = item.user?.user_id;
+      const name = item.user?.display_name || item.user?.username || "";
+      if (!id) continue;
+      map[id] = name;
+      list.push({ user_id: id, name });
+    }
+    ownerNames.value = map;
+    memberList.value = list;
+  } catch {
+    ownerNames.value = {};
+    memberList.value = [];
   }
 }
 
@@ -112,17 +149,18 @@ async function loadDocuments() {
     );
     documents.value = rows.map((doc, index) => {
       const vs: any[] = versionLists[index] || [];
-      const latest = vs[0] || null;
-      const state = deriveStatus(latest?.status || "", !!latest);
+      // 版本按版本号升序返回；状态与版本号以当前生效版本为准。
+      const active = vs.find((item) => item.is_active) || vs[vs.length - 1] || null;
+      const state = deriveStatus(active?.status || "", !!active);
       return {
         document_id: doc.document_id,
         kb_id: doc.kb_id,
         title: doc.title,
         owner_user_id: doc.owner_user_id,
         created_at: doc.created_at,
-        versionNo: latest?.version_no ?? null,
-        versionStatus: latest?.status || "",
-        updatedAt: latest?.created_at || doc.created_at,
+        versionNo: active?.version_no ?? null,
+        versionStatus: active?.status || "",
+        updatedAt: active?.created_at || doc.created_at,
         ...state,
       };
     });
@@ -133,16 +171,24 @@ async function loadDocuments() {
   }
 }
 
-function openCreate() {
-  editForm.value = { name: "", description: "" };
-  editOpen.value = true;
-}
-
 function openEdit() {
   if (!selectedKb.value) return;
+  editMode.value = "edit";
   editForm.value = {
     name: selectedKb.value.name,
     description: selectedKb.value.description || "",
+    owner_user_id: selectedKb.value.owner_user_id || "",
+  };
+  editOpen.value = true;
+}
+
+function openCreate() {
+  if (!auth.isAdmin) return;
+  editMode.value = "create";
+  editForm.value = {
+    name: "",
+    description: "",
+    owner_user_id: availableOwners.value[0]?.user_id || "",
   };
   editOpen.value = true;
 }
@@ -153,16 +199,21 @@ async function saveKb() {
     return;
   }
   try {
-    if (selectedKb.value) {
+    if (editMode.value === "edit" && selectedKb.value) {
       await api.updateKb(auth.workspaceId, selectedKb.value.kb_id, {
         name: editForm.value.name.trim(),
         description: editForm.value.description.trim() || null,
       });
       toast.ok("知识库已更新");
     } else {
+      if (!editForm.value.owner_user_id) {
+        toast.info("请选择知识库归属成员；每位成员只能有一个个人知识库");
+        return;
+      }
       const created = await api.createKb(auth.workspaceId, {
         name: editForm.value.name.trim(),
         description: editForm.value.description.trim() || null,
+        owner_user_id: editForm.value.owner_user_id,
       });
       toast.ok("知识库已创建");
       await loadKbs();
@@ -173,6 +224,28 @@ async function saveKb() {
   } catch (err: any) {
     toast.err(err?.message || "保存失败");
   }
+}
+
+async function uploadNewVersion(doc: DocRow) {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = ".txt,.md,.markdown,.pdf,.docx,.html,.htm,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp";
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const result = await api.upload(auth.workspaceId, doc.kb_id, file, doc.document_id);
+      toast.ok(
+        result?.job_status === "SKIPPED"
+          ? "内容与当前生效版本一致，已跳过"
+          : `新版本 v${result?.version_no ?? "?"} 已受理，入库完成后自动生效`,
+      );
+      await loadDocuments();
+    } catch (err: any) {
+      toast.err(err?.message || "上传新版本失败");
+    }
+  };
+  input.click();
 }
 
 async function deleteKb() {
@@ -304,7 +377,9 @@ function slotLabel(type: string) {
     <div class="page-head">
       <div>
         <h2 class="page-title">知识库管理{{ selectedKb ? ` · ${selectedKb.name}` : "" }}</h2>
-        <p class="page-sub">管理员可建库、传文档与删库；普通用户只能看到自己上传的文档。</p>
+        <p class="page-sub">
+          普通用户只看到并检索自己的个人知识库；管理员可管理本工作区全部用户知识库。
+        </p>
       </div>
       <div class="row">
         <button v-if="auth.isAdmin" class="btn ghost" @click="openCreate">
@@ -339,6 +414,9 @@ function slotLabel(type: string) {
           <Icon name="book" :size="15" />
         </div>
         <div class="kb-desc">{{ kb.description || "暂无描述" }}</div>
+        <div class="kb-desc" v-if="auth.isAdmin">
+          归属：{{ ownerNames[kb.owner_user_id] || (kb.owner_user_id || "-").slice(0, 8) }}
+        </div>
         <div class="kb-meta">
           <span>{{ formatTime(kb.created_at) }}</span>
           <span class="mono">{{ kb.kb_id.slice(0, 8) }}</span>
@@ -412,7 +490,9 @@ function slotLabel(type: string) {
                   <div style="font-weight: 600">{{ doc.title }}</div>
                   <div class="faint" style="font-size: 11px; margin-top: 2px">
                     <span v-if="doc.owner_user_id === auth.user?.user_id">本人上传</span>
-                    <span v-else class="mono">{{ (doc.owner_user_id || "-").slice(0, 8) }}</span>
+                    <span v-else>
+                      {{ ownerNames[doc.owner_user_id || ""] || (doc.owner_user_id || "-").slice(0, 8) }}
+                    </span>
                   </div>
                 </td>
                 <td><span class="fmt" :class="formatExt(doc.title).cls">{{ formatExt(doc.title).label }}</span></td>
@@ -424,6 +504,14 @@ function slotLabel(type: string) {
                 <td>
                   <div class="ops" style="justify-content: flex-end">
                     <button class="link" @click="showVersions(doc)">版本</button>
+                    <i></i>
+                    <button
+                      v-if="auth.isAdmin || doc.owner_user_id === auth.user?.user_id"
+                      class="link"
+                      @click="uploadNewVersion(doc)"
+                    >
+                      上传新版本
+                    </button>
                     <i></i>
                     <button
                       class="link danger"
@@ -487,7 +575,22 @@ function slotLabel(type: string) {
 
     <UploadModal v-model="uploadOpen" :kbs="kbs" :default-kb-id="selectedKbId" @done="onUploaded" />
 
-    <Modal v-model="editOpen" :title="selectedKb ? '编辑知识库' : '新建知识库'">
+    <Modal v-model="editOpen" :title="editMode === 'create' ? '新建知识库' : '编辑知识库'">
+      <div v-if="editMode === 'create'" class="field">
+        <label>归属成员</label>
+        <select v-model="editForm.owner_user_id" class="select">
+          <option value="">选择成员</option>
+          <option v-for="member in availableOwners" :key="member.user_id" :value="member.user_id">
+            {{ member.name }}
+          </option>
+        </select>
+        <p class="hint" style="margin-top: 6px">
+          每位成员只能有一个个人知识库；已有知识库的成员不会出现在这里。
+        </p>
+        <p v-if="!availableOwners.length" class="badge warn" style="margin-top: 6px">
+          所有成员都已有个人知识库；可直接编辑现有库。
+        </p>
+      </div>
       <div class="field">
         <label>名称</label>
         <input v-model="editForm.name" class="input" maxlength="200" placeholder="例如：制度与合规库" />
@@ -507,6 +610,7 @@ function slotLabel(type: string) {
       <div v-for="version in versions" :key="version.version_id" class="list-item">
         <div class="list-main">
           <span class="list-title">v{{ version.version_no }}</span>
+          <span v-if="version.is_active" class="badge ok">生效中</span>
           <span class="badge" :class="version.status === 'READY' ? 'ok' : version.status === 'FAILED' ? 'danger' : 'warn'">
             {{ version.status }}
           </span>

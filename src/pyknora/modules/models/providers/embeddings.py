@@ -66,7 +66,12 @@ class EmbeddingProvider:
 
 
 async def _embed_openai_compatible(runtime: Any, texts: Sequence[str]) -> EmbeddingBatch:
-    """调用任意 OpenAI 兼容的 /embeddings 接口（支持 .env 或 DB 配置）。"""
+    """调用任意 OpenAI 兼容的 /embeddings 接口（支持 .env 或 DB 配置）。
+
+    上游对单次请求的 input 数量与总字符数有上限（DashScope text-embedding-v4
+    单批最多 10 条、总 token 约 8192），整篇文档一次发送会直接 400。
+    这里同时按条数与字符预算分批，保持返回顺序与输入一致。
+    """
     endpoint = str(getattr(runtime, "endpoint", "") or "").rstrip("/")
     if not endpoint or endpoint.startswith("env://"):
         raise ValueError("openai_compatible Embedding 必须配置有效的 EMBEDDING_BASE_URL / endpoint")
@@ -82,25 +87,63 @@ async def _embed_openai_compatible(runtime: Any, texts: Sequence[str]) -> Embedd
     if api_key and api_key != "env-placeholder":
         headers["Authorization"] = f"Bearer {api_key}"
 
+    vectors: list[list[float]] = []
     async with httpx.AsyncClient(timeout=timeout_s) as client:
-        resp = await client.post(
-            url,
-            json={"model": getattr(runtime, "model_name", ""), "input": list(texts)},
-            headers=headers,
-        )
-        resp.raise_for_status()
-        payload = resp.json()
+        for batch in _batches(texts):
+            try:
+                resp = await client.post(
+                    url,
+                    json={"model": getattr(runtime, "model_name", ""), "input": batch},
+                    headers=headers,
+                )
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                # 把上游错误体带出来，避免只看到“400 Bad Request”无法定位。
+                detail = exc.response.text[:500]
+                raise ValueError(
+                    f"Embedding 接口返回 {exc.response.status_code}：{detail}"
+                ) from exc
+            payload = resp.json()
+            items = sorted(payload["data"], key=lambda item: item.get("index", 0))
+            batch_vectors = [[float(v) for v in item["embedding"]] for item in items]
+            if len(batch_vectors) != len(batch):
+                raise ValueError("Embedding 接口返回数量与输入数量不一致")
+            vectors.extend(batch_vectors)
 
-    items = sorted(payload["data"], key=lambda item: item.get("index", 0))
-    vectors = [[float(v) for v in item["embedding"]] for item in items]
     if not vectors:
         raise ValueError("Embedding 接口返回空向量列表")
     dimension = len(vectors[0])
+    if any(len(vector) != dimension for vector in vectors):
+        raise ValueError("Embedding 接口返回的向量维度不一致")
     return EmbeddingBatch(
         model_config_id=runtime.model_config_id,
         dimension=dimension,
         vectors=vectors,
     )
+
+
+# 单批条数与字符预算：兼顾 DashScope 的 10 条 / 8192 token 限制与其他兼容服务。
+_EMBED_BATCH_MAX_ITEMS = 10
+_EMBED_BATCH_MAX_CHARS = 6_000
+
+
+def _batches(texts: Sequence[str]) -> list[list[str]]:
+    batches: list[list[str]] = []
+    current: list[str] = []
+    chars = 0
+    for text in texts:
+        size = len(text)
+        if current and (
+            len(current) >= _EMBED_BATCH_MAX_ITEMS or chars + size > _EMBED_BATCH_MAX_CHARS
+        ):
+            batches.append(current)
+            current = []
+            chars = 0
+        current.append(text)
+        chars += size
+    if current:
+        batches.append(current)
+    return batches
 
 
 def _mock_vector(config_id: UUID, text: str, dimension: int) -> list[float]:

@@ -28,6 +28,21 @@ from pyknora.modules.runtime.repository import (
 from pyknora.shared.web.errors import forbidden, not_found
 
 
+def _failure_view(raw: object) -> FailureView | None:
+    """容错反序列化：历史/异常 failure 缺字段时补默认值，避免运行详情 500。"""
+    if not raw:
+        return None
+    if not isinstance(raw, dict):
+        return FailureView(code="UNKNOWN", message="运行失败。", retryable=False)
+    return FailureView(
+        code=str(raw.get("code") or "UNKNOWN"),
+        message=str(raw.get("message") or "运行失败。"),
+        retryable=bool(raw.get("retryable", False)),
+        details=raw.get("details") if isinstance(raw.get("details"), dict) else None,
+        page_no=raw.get("page_no") if isinstance(raw.get("page_no"), int) else None,
+    )
+
+
 def _to_run_view(run: Run) -> RunView:
     return RunView(
         run_id=run.run_id,
@@ -39,7 +54,7 @@ def _to_run_view(run: Run) -> RunView:
         session_id=run.session_id,
         started_at=run.started_at,
         finished_at=run.finished_at,
-        failure=FailureView.model_validate(run.failure) if run.failure else None,
+        failure=_failure_view(run.failure),
     )
 
 
@@ -99,7 +114,11 @@ class RuntimeControlService:
                 .values(
                     status=RunStatus.FAILED.value,
                     finished_at=datetime.now(UTC),
-                    failure={"code": "CRASHED", "message": "服务重启，运行被中断。"},
+                    failure={
+                        "code": "CRASHED",
+                        "message": "服务重启，运行被中断。",
+                        "retryable": False,
+                    },
                 )
             )
             return result.rowcount or 0

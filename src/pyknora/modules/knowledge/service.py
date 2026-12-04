@@ -25,6 +25,7 @@ from pyknora.contracts.identity import AuthContext, AuthzPort
 from pyknora.contracts.knowledge import (
     ContentMaintenance,
     DocumentView,
+    EnsurePersonalKbResult,
     JobPayloadV1,
     KbView,
     VersionView,
@@ -40,7 +41,7 @@ from pyknora.modules.knowledge.repository import (
 from pyknora.shared.web.errors import conflict, forbidden, not_found
 
 
-def _to_view(kb: KnowledgeBase) -> KbView:
+def _to_view(kb: KnowledgeBase, *, owner_display_name: str | None = None) -> KbView:
     """ORM 实体 → DTO 的纯转换函数（无副作用，便于测试）。"""
     return KbView(
         kb_id=kb.kb_id,
@@ -48,6 +49,8 @@ def _to_view(kb: KnowledgeBase) -> KbView:
         name=kb.name,
         description=kb.description,
         created_at=kb.created_at,
+        owner_user_id=kb.owner_user_id,
+        owner_display_name=owner_display_name,
     )
 
 
@@ -60,12 +63,13 @@ def _to_document_view(doc: Document) -> DocumentView:
         title=doc.title,
         source_type=doc.source_type,
         owner_user_id=doc.owner_user_id,
+        kb_owner_user_id=doc.owner_user_id,
         active_version_id=doc.active_version_id,
         created_at=doc.created_at,
     )
 
 
-def _to_version_view(version: DocumentVersion) -> VersionView:
+def _to_version_view(version: DocumentVersion, *, is_active: bool = False) -> VersionView:
     """ORM 版本实体 → VersionView DTO（纯函数，无副作用）。"""
     return VersionView(
         version_id=version.version_id,
@@ -74,6 +78,7 @@ def _to_version_view(version: DocumentVersion) -> VersionView:
         content_sha256=version.content_sha256,
         status=version.status,
         created_at=version.created_at,
+        is_active=is_active,
     )
 
 
@@ -130,38 +135,91 @@ class KnowledgeService:
         finally:
             await session.close()
 
+    async def ensure_personal_kb(self, ctx: AuthContext) -> EnsurePersonalKbResult:
+        """确保当前用户有个人知识库；首次调用自动创建，并发冲突时读取胜者。"""
+        try:
+            async with self._tx() as db:
+                existing = await self._kb.get_active_by_owner(db, ctx.workspace_id, ctx.actor_id)
+                if existing is not None:
+                    return EnsurePersonalKbResult(
+                        kb_id=existing.kb_id, name=existing.name, created=False
+                    )
+                display = await self._kb.display_name_of(db, ctx.actor_id) or "我"
+                name = f"{display} 的个人知识库"
+                if await self._kb.get_active_by_name(db, ctx.workspace_id, name) is not None:
+                    name = f"{name}（{str(ctx.actor_id)[:4]}）"
+                kb = KnowledgeBase(
+                    kb_id=uuid.uuid4(),
+                    workspace_id=ctx.workspace_id,
+                    owner_user_id=ctx.actor_id,
+                    name=name,
+                )
+                await self._kb.add(db, kb)
+            await self._audit_kb(ctx, "KB_CREATED", kb.kb_id)
+            return EnsurePersonalKbResult(kb_id=kb.kb_id, name=kb.name, created=True)
+        except IntegrityError:
+            # 并发首次上传：另一个请求已创建，读取它的结果。
+            async with self._tx() as db:
+                winner = await self._kb.get_active_by_owner(db, ctx.workspace_id, ctx.actor_id)
+            if winner is None:
+                raise conflict("INVALID_STATE", "个人知识库创建失败，请重试。") from None
+            return EnsurePersonalKbResult(kb_id=winner.kb_id, name=winner.name, created=False)
+
     async def create_knowledge_base(
-        self, ctx: AuthContext, *, name: str, description: str | None = None
+        self,
+        ctx: AuthContext,
+        *,
+        name: str,
+        description: str | None = None,
+        owner_user_id: uuid.UUID | None = None,
     ) -> KbView:
-        """建库：仅管理员；同工作区名称唯一。"""
+        """管理员建库：每个归属成员只允许一个个人知识库；名称不再全工作区唯一。"""
         await self._authz.require_can_create_knowledge_base(ctx)
-        kb = KnowledgeBase(
-            kb_id=uuid.uuid4(),
-            workspace_id=ctx.workspace_id,
-            name=name,
-            description=description,
-        )
+        owner = owner_user_id or ctx.actor_id
         async with self._tx() as db:
-            # 同名冲突校验
-            existing = await self._kb.get_active_by_name(db, ctx.workspace_id, name)
-            if existing is not None:
-                raise conflict("KB_NAME_CONFLICT", "该工作区已存在同名知识库。")
+            if await self._kb.get_active_by_owner(db, ctx.workspace_id, owner) is not None:
+                raise conflict("KB_NAME_CONFLICT", "该成员已有个人知识库。")
+            kb = KnowledgeBase(
+                kb_id=uuid.uuid4(),
+                workspace_id=ctx.workspace_id,
+                owner_user_id=owner,
+                name=name,
+                description=description,
+            )
             try:
                 await self._kb.add(db, kb)
             except IntegrityError:
-                # 并发兜底：唯一约束被抢占时同样映射为 409
-                raise conflict("KB_NAME_CONFLICT", "该工作区已存在同名知识库。")
+                raise conflict("KB_NAME_CONFLICT", "该成员已有个人知识库。") from None
         await self._audit_kb(ctx, "KB_CREATED", kb.kb_id)
         return _to_view(kb)
 
     async def list_knowledge_bases(self, ctx: AuthContext) -> list[KbView]:
-        """列出当前工作区下的知识库（工作区内所有成员可见）。"""
+        """普通用户只列自己的个人库；管理员列出工作区全部用户库并带归属人。"""
         async with self._tx() as db:
-            rows = await self._kb.list_active(db, ctx.workspace_id)
-        return [_to_view(kb) for kb in rows]
+            rows = await self._kb.list_active(
+                db,
+                ctx.workspace_id,
+                owner_user_id=None if ctx.is_admin else ctx.actor_id,
+            )
+            names = (
+                await self._kb.display_names(
+                    db, {kb.owner_user_id for kb in rows if kb.owner_user_id is not None}
+                )
+                if ctx.is_admin
+                else {}
+            )
+        return [
+            _to_view(
+                kb,
+                owner_display_name=(
+                    names.get(kb.owner_user_id) if kb.owner_user_id is not None else None
+                ),
+            )
+            for kb in rows
+        ]
 
     async def get_knowledge_base(self, ctx: AuthContext, kb_id: uuid.UUID) -> KbView:
-        """查询单个知识库：跨工作区 403，不存在或已删除 404。"""
+        """查询单个知识库：普通用户仅本人库；跨工作区 403，不存在或已删除 404。"""
         await self._authz.require_kbs(ctx, [kb_id], GrantLevel.READ)
         async with self._tx() as db:
             kb = await self._kb.get(db, kb_id)
@@ -177,16 +235,13 @@ class KnowledgeService:
         name: str | None = None,
         description: str | None = None,
     ) -> KbView:
-        """更新名称 / 描述：仅管理员；改名同样受同工作区名称唯一约束。"""
+        """管理员改名/改描述（含用户库）；名称不要求全工作区唯一。"""
         await self._authz.require_kbs(ctx, [kb_id], GrantLevel.MANAGE)
         async with self._tx() as db:
             kb = await self._kb.get(db, kb_id)
             if kb is None or kb.deleted_at is not None or kb.workspace_id != ctx.workspace_id:
                 raise not_found("知识库不存在。")
-            if name is not None and name != kb.name:
-                existing = await self._kb.get_active_by_name(db, ctx.workspace_id, name)
-                if existing is not None and existing.kb_id != kb_id:
-                    raise conflict("KB_NAME_CONFLICT", "该工作区已存在同名知识库。")
+            if name is not None:
                 kb.name = name
             if description is not None:
                 kb.description = description
@@ -246,6 +301,7 @@ class DocumentService:
         self._docs = DocumentRepository()
         self._versions = VersionRepository()
         self._sources = SourceRepository()
+        self._kb = KnowledgeBaseRepository()
 
     @asynccontextmanager
     async def _tx(self):
@@ -282,26 +338,38 @@ class DocumentService:
         title: str,
         source_type: str,
     ) -> DocumentView:
-        """创建逻辑文档，归属人是当前用户；同库、同归属人、同标题唯一（409）。"""
+        """创建逻辑文档：归属人 = 知识库归属人；同库、同归属人、同标题唯一（409）。"""
         if self._authz is not None:
             await self._authz.require_kbs(ctx, [kb_id], GrantLevel.WRITE)
-        doc = Document(
-            document_id=uuid.uuid4(),
-            kb_id=kb_id,
-            workspace_id=ctx.workspace_id,
-            title=title,
-            source_type=source_type,
-            owner_user_id=ctx.actor_id,
-        )
         async with self._tx() as db:
-            existing = await self._docs.get_active_by_title(db, kb_id, ctx.actor_id, title)
+            kb = await self._kb.get(db, kb_id)
+            if kb is not None and (
+                kb.deleted_at is not None or kb.workspace_id != ctx.workspace_id
+            ):
+                raise not_found("知识库不存在。")
+            # 管理员代传到用户库时，文档归属库归属人（用户），真实操作者记 sources.imported_by；
+            # 普通用户正常情况下只在自己的库上传，归属人即本人。
+            owner = (
+                kb.owner_user_id
+                if ctx.is_admin and kb is not None and kb.owner_user_id is not None
+                else ctx.actor_id
+            )
+            doc = Document(
+                document_id=uuid.uuid4(),
+                kb_id=kb_id,
+                workspace_id=ctx.workspace_id,
+                title=title,
+                source_type=source_type,
+                owner_user_id=owner,
+            )
+            existing = await self._docs.get_active_by_title(db, kb_id, owner, title)
             if existing is not None:
-                raise conflict("DOC_TITLE_CONFLICT", "你在该知识库已上传过同名文档。")
+                raise conflict("DOC_TITLE_CONFLICT", "该知识库已存在同名文档。")
             try:
                 await self._docs.add(db, doc)
             except IntegrityError:
                 # 并发兜底：同名文档的唯一索引被抢占
-                raise conflict("DOC_TITLE_CONFLICT", "你在该知识库已上传过同名文档。")
+                raise conflict("DOC_TITLE_CONFLICT", "该知识库已存在同名文档。")
         return _to_document_view(doc)
 
     async def get_document(self, ctx: AuthContext, document_id: uuid.UUID) -> DocumentView:
@@ -372,11 +440,14 @@ class DocumentService:
         return _to_version_view(version)
 
     async def list_versions(self, ctx: AuthContext, document_id: uuid.UUID) -> list[VersionView]:
-        """列出文档的所有版本（按版本号升序）；他人文档与不存在的都返回 404。"""
+        """列出文档的所有版本（按版本号升序），并标出当前生效版本。"""
         async with self._tx() as db:
-            await self._visible_document(db, ctx, document_id)
+            doc = await self._visible_document(db, ctx, document_id)
             rows = await self._versions.list_by_document(db, document_id)
-        return [_to_version_view(version) for version in rows]
+        return [
+            _to_version_view(version, is_active=version.version_id == doc.active_version_id)
+            for version in rows
+        ]
 
     async def delete_document(self, ctx: AuthContext, document_id: uuid.UUID) -> None:
         """软删除文档（标记 deleted_at，立即屏蔽访问）；只能删自己上传的，管理员可删任何文档。"""

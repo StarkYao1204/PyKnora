@@ -15,7 +15,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from pyknora.contracts.common import Ack
 from pyknora.contracts.identity import AuthContext
-from pyknora.contracts.knowledge import DocumentView, KbView, VersionView
+from pyknora.contracts.knowledge import (
+    DocumentView,
+    EnsurePersonalKbResult,
+    KbView,
+    VersionView,
+)
 from pyknora.modules.knowledge.service import DocumentService, KnowledgeService
 from pyknora.shared.web.dependencies import current_context, require_csrf
 
@@ -35,6 +40,8 @@ class CreateKbBody(BaseModel):
 
     name: str = Field(min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
+    # 管理员可为指定成员建个人知识库；普通用户不能调用建库接口。
+    owner_user_id: uuid.UUID | None = None
 
 
 class UpdateKbBody(BaseModel):
@@ -62,7 +69,25 @@ async def create_knowledge_base(
     ctx: Annotated[AuthContext, Depends(current_context)],
     svc: Annotated[KnowledgeService, Depends(_get_knowledge)],
 ) -> KbView:
-    return await svc.create_knowledge_base(ctx, name=body.name, description=body.description)
+    return await svc.create_knowledge_base(
+        ctx,
+        name=body.name,
+        description=body.description,
+        owner_user_id=body.owner_user_id,
+    )
+
+
+@router.post(
+    "/knowledge-bases/personal",
+    response_model=EnsurePersonalKbResult,
+    dependencies=[Depends(require_csrf)],
+)
+async def ensure_personal_knowledge_base(
+    ctx: Annotated[AuthContext, Depends(current_context)],
+    svc: Annotated[KnowledgeService, Depends(_get_knowledge)],
+) -> EnsurePersonalKbResult:
+    """确保当前用户有个人知识库（首次调用自动创建）。"""
+    return await svc.ensure_personal_kb(ctx)
 
 
 @router.get("/knowledge-bases", response_model=list[KbView])

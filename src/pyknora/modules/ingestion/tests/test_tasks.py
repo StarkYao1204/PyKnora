@@ -146,7 +146,7 @@ class RecordingChunkStore:
     def __init__(self, log: list[str]) -> None:
         self.log = log
 
-    async def save(self, tx, ref, chunks, parsed):
+    async def save(self, tx, ref, chunks, parsed, generation_id=None):
         self.log.append("chunks")
 
 
@@ -223,8 +223,8 @@ async def test_valid_attempt_runs_full_pipeline_in_segmented_transactions():
     assert len(writer.store.list_entries(workspace_id=payload.workspace_id)) == outcome.written
     # 版本状态：领取时置解析中，发布时置就绪（由 publisher 负责）。
     assert [name for name, _ in status.calls] == ["parsing"]
-    # 领取事务 1 + 读原件 1 + 三个事务外阶段各 1 + 提交事务 1。
-    assert uow.transactions == 6
+    # 领取事务 1 + 读原件 1 + 三个事务外阶段各 1 + 取代次 1 + 提交事务 1。
+    assert uow.transactions == 7
 
 
 async def test_stale_attempt_is_cancelled_without_publish():

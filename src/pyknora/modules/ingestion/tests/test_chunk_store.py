@@ -99,11 +99,12 @@ async def test_save_then_read_roundtrip_and_idempotent() -> None:
     try:
         ref = _ref()
         parsed, chunks = _paged_content()
+        generation_id = uuid.uuid4()
         store = ChunkStore(factory)
 
         async with factory() as db:
             conn = await db.connection()
-            records = await store.save(conn, ref, chunks, parsed)
+            records = await store.save(conn, ref, chunks, parsed, generation_id)
             await db.commit()
         assert len(records) == 2
         assert records[1].locator.page_no == 2
@@ -112,10 +113,10 @@ async def test_save_then_read_roundtrip_and_idempotent() -> None:
             count = (await db.execute(select(func.count()).select_from(DocumentChunk))).scalar_one()
         assert count == 2
 
-        # 重跑同一版本：先删后插，行数保持不变。
+        # 重跑同一版本同一代次：先删后插，行数保持不变。
         async with factory() as db:
             conn = await db.connection()
-            await store.save(conn, ref, chunks, parsed)
+            await store.save(conn, ref, chunks, parsed, generation_id)
             await db.commit()
         assert len(await store.read_chunks_by_version(ref.version_id)) == 2
     finally:
@@ -128,15 +129,18 @@ async def test_read_chunk_isolates_other_workspace() -> None:
     try:
         ref = _ref()
         parsed, chunks = _paged_content()
+        generation_id = uuid.uuid4()
         store = ChunkStore(factory)
         async with factory() as db:
             conn = await db.connection()
-            records = await store.save(conn, ref, chunks, parsed)
+            records = await store.save(conn, ref, chunks, parsed, generation_id)
             await db.commit()
 
         hit = await store.read_chunk(ref.workspace_id, records[0].chunk_id)
         assert hit is not None and hit.text == "第一页正文内容"
         assert await store.read_chunk(uuid.uuid4(), records[0].chunk_id) is None
+        # 版本不匹配的切片按不存在处理。
+        assert await store.read_chunk(ref.workspace_id, records[0].chunk_id, uuid.uuid4()) is None
     finally:
         await engine.dispose()
 
@@ -148,18 +152,21 @@ async def test_read_chunk_text_matches_content_reader_callback_shape() -> None:
     try:
         ref = _ref()
         parsed, chunks = _paged_content()
+        generation_id = uuid.uuid4()
         store = ChunkStore(factory)
         async with factory() as db:
             conn = await db.connection()
-            records = await store.save(conn, ref, chunks, parsed)
+            records = await store.save(conn, ref, chunks, parsed, generation_id)
             await db.commit()
 
-        pair = await store.read_chunk_text(ref.workspace_id, records[0].chunk_id)
+        pair = await store.read_chunk_text(ref.workspace_id, ref.version_id, records[0].chunk_id)
         assert pair is not None
         text, locator = pair
         assert text == "第一页正文内容"
         assert locator.kind == "PDF_PAGE"
-        assert await store.read_chunk_text(uuid.uuid4(), records[0].chunk_id) is None
+        assert (
+            await store.read_chunk_text(uuid.uuid4(), ref.version_id, records[0].chunk_id) is None
+        )
     finally:
         await engine.dispose()
 
@@ -174,16 +181,17 @@ async def test_save_with_no_chunks_clears_previous_rows() -> None:
     try:
         ref = _ref()
         parsed, chunks = _paged_content()
+        generation_id = uuid.uuid4()
         store = ChunkStore(factory)
         async with factory() as db:
             conn = await db.connection()
-            await store.save(conn, ref, chunks, parsed)
+            await store.save(conn, ref, chunks, parsed, generation_id)
             await db.commit()
         assert len(await store.read_chunks_by_version(ref.version_id)) == 2
 
         async with factory() as db:
             conn = await db.connection()
-            await store.save(conn, ref, [], parsed)
+            await store.save(conn, ref, [], parsed, generation_id)
             await db.commit()
         assert await store.read_chunks_by_version(ref.version_id) == []
     finally:

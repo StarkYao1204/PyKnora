@@ -80,9 +80,15 @@ class RegistrationService:
         finally:
             await session.close()
 
-    async def _throttle(self, session: AsyncSession, key: str) -> None:
-        bucket = await self._rate_limiter.acquire(session, key)
-        await self._rate_limiter.record_failure(session, bucket)
+    async def _consume_throttle(self, key: str) -> None:
+        """在独立事务中记一次尝试并立即提交。
+
+        业务事务随后的 409/403/验证码错误回滚不能抹掉这次计数，
+        否则限流会被业务失败绕过。
+        """
+        async with self._tx() as session:
+            bucket = await self._rate_limiter.acquire(session, key)
+            await self._rate_limiter.record_failure(session, bucket)
 
     async def register(
         self,
@@ -93,11 +99,11 @@ class RegistrationService:
         client_ip: str | None = None,
     ) -> RegistrationView:
         """自助注册：新账号等待审核；被拒绝过的账号可重新提交。"""
+        await self._consume_throttle(f"register:{client_ip or '__unknown__'}")
         password_hash = await to_thread(hash_password, password)
         name = normalize_username(username)
         try:
             async with self._tx() as session:
-                await self._throttle(session, f"register:{client_ip or '__unknown__'}")
                 existing = await self._users.get_by_username(session, name, for_update=True)
                 if existing is not None:
                     if existing.status == UserStatus.PENDING.value:
@@ -143,9 +149,9 @@ class RegistrationService:
         """验证码建管理员：新建工作区，自己成为它的管理员，并直接登录。"""
         if not expected_code:
             raise forbidden("未配置管理员验证码：请在部署配置里设置 ADMIN_REGISTER_CODE。")
+        # 先限流再比对，避免对验证码进行在线穷举；计数独立提交，业务失败不抹除。
+        await self._consume_throttle(f"register-admin:{client_ip or '__unknown__'}")
         async with self._tx() as session:
-            # 先限流再比对，避免对验证码进行在线穷举。
-            await self._throttle(session, f"register-admin:{client_ip or '__unknown__'}")
             if not hmac.compare_digest(admin_code, expected_code):
                 raise DomainError(ErrorCode.ADMIN_CODE_INVALID, "管理员验证码不正确。")
             name = normalize_username(username)

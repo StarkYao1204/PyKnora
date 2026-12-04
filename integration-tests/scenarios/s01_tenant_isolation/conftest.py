@@ -102,11 +102,19 @@ def seed(session_factory):
                 session.add(User(user_id=uid, username=name, display_name=name, password_hash="x"))
             session.add(Workspace(workspace_id=ws_a, name="workspace-a"))
             session.add(Workspace(workspace_id=ws_b, name="workspace-b"))
-            session.add(KnowledgeBase(kb_id=kb_a, workspace_id=ws_a, name="A 库"))
-            session.add(KnowledgeBase(kb_id=kb_b, workspace_id=ws_b, name="B 库"))
+            session.add(
+                KnowledgeBase(kb_id=kb_a, workspace_id=ws_a, owner_user_id=alice, name="A 库")
+            )
+            session.add(
+                KnowledgeBase(kb_id=kb_b, workspace_id=ws_b, owner_user_id=user_b, name="B 库")
+            )
             session.add(
                 KnowledgeBase(
-                    kb_id=deleted_kb, workspace_id=ws_a, name="已删库", deleted_at=datetime.now(UTC)
+                    kb_id=deleted_kb,
+                    workspace_id=ws_a,
+                    owner_user_id=alice,
+                    name="已删库",
+                    deleted_at=datetime.now(UTC),
                 )
             )
             # A：一位管理员 + 两位用户；B：另一位管理员 + 一位用户。没有任何账号同时属于两个工作区。

@@ -118,8 +118,12 @@ def seed(session_factory):
                 session.add(User(user_id=uid, username=name, display_name=name, password_hash="x"))
             session.add(Workspace(workspace_id=ws_a, name="workspace-a"))
             session.add(Workspace(workspace_id=ws_b, name="workspace-b"))
-            session.add(KnowledgeBase(kb_id=kb_a, workspace_id=ws_a, name="A 库"))
-            session.add(KnowledgeBase(kb_id=kb_b, workspace_id=ws_b, name="B 库"))
+            session.add(
+                KnowledgeBase(kb_id=kb_a, workspace_id=ws_a, owner_user_id=bob, name="A 库")
+            )
+            session.add(
+                KnowledgeBase(kb_id=kb_b, workspace_id=ws_b, owner_user_id=user_b, name="B 库")
+            )
             for ws, uid, role in (
                 (ws_a, admin_a, "WORKSPACE_ADMIN"),
                 (ws_a, alice, "USER"),

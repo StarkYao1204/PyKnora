@@ -77,6 +77,8 @@ class ConfigFingerprint(BaseModel):
     chunk_overlap: StrictInt = Field(ge=0)
     embedding_config_id: uuid.UUID
     preprocessing_version: str
+    # 字符预算；旧指纹没有该字段时按 0 处理，新代次由工作区索引配置写入。
+    chunk_max_chars: StrictInt = Field(default=0, ge=0)
     fingerprint_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
@@ -151,6 +153,77 @@ class EmbeddingMigrationView(BaseModel):
     finished_at: Time | None = None
 
 
+class RetrievalQuerySettings(BaseModel):
+    """查询期参数：保存即生效，下一次检索直接使用。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    top_k: StrictInt = Field(default=10, ge=1, le=50)
+    candidate_pool: StrictInt = Field(default=30, ge=10, le=100)
+    rrf_k: StrictInt = Field(default=60, ge=1, le=100)
+    vector_weight: StrictFloat = Field(default=1.0, ge=0.0, le=10.0)
+    keyword_weight: StrictFloat = Field(default=1.0, ge=0.0, le=10.0)
+    min_score: StrictFloat = Field(default=0.0, ge=0.0, le=1.0)
+    rrf_min_score: StrictFloat = Field(default=0.0, ge=0.0, le=1.0)
+    rerank_enabled: bool = True
+    rerank_top_n: StrictInt = Field(default=20, ge=1, le=50)
+    rerank_relative_floor: StrictFloat = Field(default=0.0, ge=0.0, le=1.0)
+    default_mode: str = Field(default="hybrid", pattern="^(hybrid|vector)$")
+    query_rewrite_enabled: bool = False
+
+    @model_validator(mode="after")
+    def check_weights(self) -> Self:
+        if self.vector_weight == 0 and self.keyword_weight == 0:
+            raise ValueError("向量权重与关键词权重不能同时为 0")
+        return self
+
+
+class IndexBuildSettings(BaseModel):
+    """索引期参数：保存后需要重建候选代次并激活才生效。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    chunk_size: StrictInt = Field(default=400, ge=1, le=2000)
+    chunk_overlap: StrictInt = Field(default=0, ge=0, le=1000)
+    max_chars: StrictInt = Field(default=800, ge=100, le=20000)
+    preprocessing_version: str = Field(default="v1", min_length=1, max_length=32)
+    embedding_config_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def check_overlap(self) -> Self:
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("切片重叠必须小于切片大小")
+        return self
+
+
+class RetrievalSettingsView(BaseModel):
+    """工作区检索设置聚合视图。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query: RetrievalQuerySettings = Field(default_factory=RetrievalQuerySettings)
+    index: IndexBuildSettings = Field(default_factory=IndexBuildSettings)
+    rebuild_required: bool = False
+    updated_at: Time | None = None
+
+
+class IndexRebuildPlan(BaseModel):
+    """索引重建计划与进度。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plan_id: uuid.UUID
+    kb_id: uuid.UUID
+    status: str
+    progress: StrictFloat = Field(default=0.0, ge=0.0, le=1.0)
+    total_documents: StrictInt = Field(default=0, ge=0)
+    processed_documents: StrictInt = Field(default=0, ge=0)
+    job_id: uuid.UUID
+    error_reason: str | None = None
+    created_at: Time
+    finished_at: Time | None = None
+
+
 @runtime_checkable
 class IndexWritePort(Protocol):
     def upsert_pending(
@@ -209,5 +282,9 @@ class GenerationPort(Protocol):
 @runtime_checkable
 class RetrievalPort(Protocol):
     def hybrid_search(
-        self, scope: ActiveScope, query: str, budget: ExecutionBudget
+        self,
+        scope: ActiveScope,
+        query: str,
+        budget: ExecutionBudget,
+        settings: RetrievalQuerySettings | None = None,
     ) -> Awaitable[list[Evidence]]: ...

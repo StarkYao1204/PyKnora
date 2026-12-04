@@ -93,7 +93,8 @@ async def test_list_filters_by_workspace(service, authz) -> None:
     _register(authz, other_ctx)
 
     await service.create_knowledge_base(ctx, name="A库")
-    await service.create_knowledge_base(ctx, name="B库")
+    # 每个用户一个个人库：第二本库归属另一个成员。
+    await service.create_knowledge_base(ctx, name="B库", owner_user_id=uuid.uuid4())
     # 别的租户的库不应出现在本工作区列表
     await service.create_knowledge_base(other_ctx, name="他库")
 
@@ -101,15 +102,20 @@ async def test_list_filters_by_workspace(service, authz) -> None:
     assert {item.name for item in items} == {"A库", "B库"}
 
 
-async def test_list_is_visible_to_every_member(service, authz) -> None:
-    """知识库列表全员可见：普通用户也能看到工作区里的库（只是看不到别人的文档）。"""
+async def test_user_only_sees_own_personal_kb(service, authz) -> None:
+    """普通用户只看到自己的个人库；管理员列出工作区全部用户库。"""
     admin = make_ctx()
     user = make_ctx(workspace_id=admin.workspace_id, role=Role.USER)
     _register(authz, admin)
     _register(authz, user)
-    await service.create_knowledge_base(admin, name="公共库")
+    await service.create_knowledge_base(admin, name="管理员库")
+    await service.create_knowledge_base(admin, name="用户库", owner_user_id=user.actor_id)
 
-    assert [item.name for item in await service.list_knowledge_bases(user)] == ["公共库"]
+    assert [item.name for item in await service.list_knowledge_bases(user)] == ["用户库"]
+    assert {item.name for item in await service.list_knowledge_bases(admin)} == {
+        "管理员库",
+        "用户库",
+    }
 
 
 async def test_get_returns_view(service, authz) -> None:
@@ -170,15 +176,17 @@ async def test_update_name_and_description(service, authz, make_kb) -> None:
     assert updated.description == "新描述"
 
 
-async def test_update_same_name_conflict(service, authz, make_kb) -> None:
+async def test_rename_does_not_require_global_unique_name(service, authz, make_kb) -> None:
+    """名称不再全工作区唯一：不同用户的个人库可以重名。"""
     ctx = make_ctx()
     _register(authz, ctx)
     await make_kb(ctx, name="占用名")
-    target = await make_kb(ctx, name="待改")
+    other_owner = uuid.uuid4()
+    target = await service.create_knowledge_base(ctx, name="待改", owner_user_id=other_owner)
+    authz.register_kb(ctx.workspace_id, target.kb_id)
 
-    with pytest.raises(DomainError) as exc:
-        await service.update_knowledge_base(ctx, target.kb_id, name="占用名")
-    assert exc.value.code == "KB_NAME_CONFLICT"
+    updated = await service.update_knowledge_base(ctx, target.kb_id, name="占用名")
+    assert updated.name == "占用名"
 
 
 async def test_update_keep_same_name_no_conflict(service, authz, make_kb) -> None:

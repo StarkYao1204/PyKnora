@@ -21,6 +21,7 @@ from pyknora.modules.identity.accounts.registration import RegistrationService
 from pyknora.modules.identity.accounts.repository import normalize_username
 from pyknora.modules.identity.accounts.service import IdentityService
 from pyknora.modules.identity.adapters.authz import AuthzAdapter
+from pyknora.modules.identity.tenancy.models import Workspace, WorkspaceMember
 from pyknora.modules.identity.tenancy.service import TenancyService
 from pyknora.settings import Settings
 from pyknora.shared.db.base import Base
@@ -52,9 +53,14 @@ def identity(session_factory):
 @pytest.fixture
 def create_user(session_factory):
     async def _create(
-        username: str = "alice", password: str = "secret", display_name: str = "Alice"
+        username: str = "alice",
+        password: str = "secret",
+        display_name: str = "Alice",
+        *,
+        with_membership: bool = True,
     ):
         user_id = uuid.uuid4()
+        workspace_id = uuid.uuid4()
         async with session_factory() as session:
             session.add(
                 User(
@@ -64,6 +70,12 @@ def create_user(session_factory):
                     password_hash=hash_password(password),
                 )
             )
+            if with_membership:
+                # 登录要求账号是某个工作区里启用的成员。
+                session.add(Workspace(workspace_id=workspace_id, name=f"{username} 的工作区"))
+                session.add(
+                    WorkspaceMember(workspace_id=workspace_id, user_id=user_id, role="USER")
+                )
             await session.commit()
         return user_id
 

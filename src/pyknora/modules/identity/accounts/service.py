@@ -58,6 +58,10 @@ def account_rejected() -> DomainError:
     return DomainError(ErrorCode.ACCOUNT_REJECTED, "注册未通过审核，可以重新提交注册。")
 
 
+def account_disabled() -> DomainError:
+    return DomainError(ErrorCode.ACCOUNT_DISABLED, "账号已被停用，请联系工作区管理员。")
+
+
 class IdentityService:
     def __init__(
         self,
@@ -141,6 +145,9 @@ class IdentityService:
                         failure = account_pending()
                     elif user.status != UserStatus.ACTIVE.value:
                         failure = account_rejected()
+                    elif not await self._member_enabled(session, user.user_id):
+                        # 停用成员不允许登录；不记失败桶，避免把状态拒绝当成撞库。
+                        failure = account_disabled()
                     else:
                         result = await self.issue_session(session, user)
                         await session.delete(ip_bucket)
@@ -160,6 +167,20 @@ class IdentityService:
         await self._audit_login(user, outcome=AuditOutcome.SUCCESS)
         return result
 
+    @staticmethod
+    async def _member_enabled(session: AsyncSession, user_id: uuid.UUID) -> bool:
+        """账号必须是某个工作区里启用的成员，否则视为停用。"""
+        member = (
+            (
+                await session.execute(
+                    select(WorkspaceMember).where(WorkspaceMember.user_id == user_id)
+                )
+            )
+            .scalars()
+            .first()
+        )
+        return member is not None and member.enabled
+
     def _audit_action_for(self, code: ErrorCode) -> tuple[str, str]:
         """登录失败原因 → 审计动作与原因码。"""
         if code is ErrorCode.RATE_LIMITED:
@@ -168,6 +189,8 @@ class IdentityService:
             return "LOGIN_FAILED", "ACCOUNT_PENDING"
         if code is ErrorCode.ACCOUNT_REJECTED:
             return "LOGIN_FAILED", "ACCOUNT_REJECTED"
+        if code is ErrorCode.ACCOUNT_DISABLED:
+            return "LOGIN_FAILED", "ACCOUNT_DISABLED"
         return "LOGIN_FAILED", "INVALID_CREDENTIALS"
 
     async def _audit_login(
@@ -213,7 +236,11 @@ class IdentityService:
             logger.warning("登录审计写入失败：user=%s", user.user_id, exc_info=True)
 
     async def change_password(
-        self, user_id: uuid.UUID, current_password: str, new_password: str
+        self,
+        user_id: uuid.UUID,
+        current_password: str,
+        new_password: str,
+        auth_session_id: uuid.UUID | None = None,
     ) -> None:
         async with self._tx() as session:
             user = await self._users.get_by_id(session, user_id, for_update=True)
@@ -222,6 +249,8 @@ class IdentityService:
             if not await to_thread(verify_password, current_password, user.password_hash):
                 raise invalid_credentials("当前密码不正确。")
             user.password_hash = await to_thread(hash_password, new_password)
+            # 改密后撤销该账号其他会话；当前会话保留，避免刚改完就被登出。
+            await self._sessions.revoke_all(session, user_id, keep_auth_session_id=auth_session_id)
 
     async def logout(self, token: str | None) -> None:
         """注销服务端会话；无令牌或已注销时幂等返回。"""

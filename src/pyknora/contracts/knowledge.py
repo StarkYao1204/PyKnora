@@ -120,6 +120,8 @@ class JobPayloadV1(BaseModel):
             raise ValueError("CLEANUP_KB requires kb_id")
         elif self.job_type == JobType.MIGRATE_EMBEDDING and not self.kb_id:
             raise ValueError("MIGRATE_EMBEDDING requires kb_id")
+        elif self.job_type == JobType.REBUILD_INDEX and not self.kb_id:
+            raise ValueError("REBUILD_INDEX requires kb_id")
         return self
 
 
@@ -252,13 +254,26 @@ class KbView(BaseModel):
     name: str
     description: str | None = None
     created_at: Time
+    # 个人知识库归属人；管理员列表据此显示「归属：xxx」。
+    owner_user_id: UUID | None = None
+    owner_display_name: str | None = None
+
+
+class EnsurePersonalKbResult(BaseModel):
+    """确保当前用户个人知识库存在的结果。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kb_id: UUID
+    name: str
+    created: bool = False
 
 
 class DocumentView(BaseModel):
     """逻辑文档视图 DTO；service 层对外只返回此 DTO（不泄露 deleted_at 内部状态）。
 
     ``owner_user_id`` 是文档归属人：普通用户只能看到归属人是自己的文档，管理员看得到全部。
-    存量数据在归属人上线之前入库的，归属人为空，只对管理员可见。
+    归属人等于所属知识库的归属人；存量数据在归属人上线之前入库的，归属人为空，只对管理员可见。
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -269,6 +284,8 @@ class DocumentView(BaseModel):
     title: str
     source_type: str
     owner_user_id: UUID | None = None
+    # 冗余的库归属人，供前端按「库归属人」展示与校验；不改变文档归属语义。
+    kb_owner_user_id: UUID | None = None
     active_version_id: UUID | None = None
     created_at: Time
 
@@ -284,3 +301,5 @@ class VersionView(BaseModel):
     content_sha256: str
     status: str
     created_at: Time
+    # 是否为文档当前生效版本（由 active_version_id 指针计算）。
+    is_active: bool = False

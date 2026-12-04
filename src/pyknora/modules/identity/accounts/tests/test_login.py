@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import select
 
 from pyknora.contracts.errors import DomainError
+from pyknora.modules.identity.tenancy.models import WorkspaceMember
 
 
 async def test_login_success_establishes_session(identity, create_user) -> None:
@@ -52,3 +54,18 @@ async def test_login_username_case_insensitive(identity, create_user) -> None:
     result = await identity.login("ALICE", "secret")
     assert result.user.user_id == user_id
     assert result.user.username == "alice"
+
+
+async def test_disabled_member_cannot_login(identity, create_user, session_factory) -> None:
+    """停用成员即使口令正确也返回 403 ACCOUNT_DISABLED。"""
+    user_id = await create_user()
+    async with session_factory() as session:
+        member = (
+            await session.scalars(select(WorkspaceMember).where(WorkspaceMember.user_id == user_id))
+        ).one()
+        member.enabled = False
+        await session.commit()
+
+    with pytest.raises(DomainError) as exc:
+        await identity.login("alice", "secret")
+    assert exc.value.code == "ACCOUNT_DISABLED" and exc.value.status == 403

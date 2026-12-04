@@ -86,6 +86,10 @@ def _build_client():
         del args, kwargs
         return evidence
 
+    async def authorized_search_with_trace(*args, **kwargs):
+        del args, kwargs
+        return SimpleNamespace(evidence=evidence, trace=SimpleNamespace(rrf_candidates=1))
+
     async def require_kbs(*args, **kwargs):
         del args, kwargs
         return None
@@ -108,26 +112,13 @@ def _build_client():
     engine = create_async_engine("sqlite+aiosqlite://")
 
     async def _ddl() -> None:
+        # 用 ORM 元数据建表，避免手写 DDL 与模型字段漂移。
+        from pyknora.modules.qa import models as qa_models  # noqa: F401
+        from pyknora.modules.retrieval import models as retrieval_models  # noqa: F401
+        from pyknora.shared.db.base import Base
+
         async with engine.begin() as connection:
-            await connection.exec_driver_sql(
-                "CREATE TABLE qa_conversations ("
-                "conversation_id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, "
-                "actor_id TEXT NOT NULL, kb_ids TEXT NOT NULL, title TEXT, "
-                "created_at TEXT NOT NULL)"
-            )
-            await connection.exec_driver_sql(
-                "CREATE TABLE qa_messages ("
-                "message_id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, "
-                "conversation_id TEXT NOT NULL, run_id TEXT, role TEXT NOT NULL, "
-                "content TEXT NOT NULL, citations TEXT NOT NULL, status TEXT NOT NULL, "
-                "answer_kind TEXT NOT NULL DEFAULT 'ANSWER', "
-                "cancel_requested INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)"
-            )
-            await connection.exec_driver_sql(
-                "CREATE TABLE retrieval_settings ("
-                "workspace_id TEXT PRIMARY KEY, top_k INTEGER NOT NULL, "
-                "min_score REAL NOT NULL, rrf_min_score REAL NOT NULL DEFAULT 0)"
-            )
+            await connection.run_sync(Base.metadata.create_all)
 
     import asyncio
 
@@ -139,11 +130,16 @@ def _build_client():
             retrieval_top_k=10,
             retrieval_min_score=0.0,
             retrieval_rrf_min_score=0.0,
+            retrieval_candidate_pool=30,
+            retrieval_rrf_k=60,
+            retrieval_rerank_top_n=20,
+            retrieval_rerank_relative_floor=0.0,
             run_max_seconds=120,
             run_max_output_tokens=2048,
         ),
         chat_provider=ChatProvider(get_runtime),
         authorized_search=authorized_search,
+        authorized_search_with_trace=authorized_search_with_trace,
         authz=SimpleNamespace(require_kbs=require_kbs),
         content_reader=SimpleNamespace(get_excerpt=get_excerpt),
         run=_RunPort(),
@@ -170,6 +166,7 @@ def test_stream_flag_emits_ordered_events() -> None:
             frames = _parse_frames(response.text)
             types = [name for name, _ in frames]
             assert types[0] == "meta"
+            assert types[1:3] == ["stage", "stage"]
             assert types[-2] == "citations"
             assert types[-1] == "done"
             assert sum(1 for name in types if name in {"done", "error"}) == 1

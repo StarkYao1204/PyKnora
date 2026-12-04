@@ -69,8 +69,10 @@ def guarded_documents(session_factory, authz) -> DocumentService:
 def make_kb(service, authz) -> Callable[..., Awaitable[KbView]]:
     """建一个知识库并登记到 FakeAuthzPort（真实装配里由数据库承担登记这一步）。"""
 
-    async def _make(ctx: AuthContext, *, name: str = "测试库") -> KbView:
-        view = await service.create_knowledge_base(ctx, name=name)
+    async def _make(
+        ctx: AuthContext, *, name: str = "测试库", owner_user_id: uuid.UUID | None = None
+    ) -> KbView:
+        view = await service.create_knowledge_base(ctx, name=name, owner_user_id=owner_user_id)
         authz.register_kb(ctx.workspace_id, view.kb_id)
         return view
 

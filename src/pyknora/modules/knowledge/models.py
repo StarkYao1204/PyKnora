@@ -26,13 +26,29 @@ from pyknora.shared.db.base import Base
 
 
 class KnowledgeBase(Base):
-    """工作区下的知识库；同工作区名称唯一，删除态立即阻断普通访问。"""
+    """工作区下的个人知识库。
+
+    每个用户一个个人知识库：``(workspace_id, owner_user_id)`` 在未删除行上唯一；
+    名称不再要求全工作区唯一（不同用户可以有同名个人库）。删除态立即阻断普通访问。
+    """
 
     __tablename__ = "knowledge_bases"
-    __table_args__ = (UniqueConstraint("workspace_id", "name", name="uq_kb_workspace_name"),)
+    __table_args__ = (
+        Index(
+            "uq_knowledge_bases_owner_active",
+            "workspace_id",
+            "owner_user_id",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL AND owner_user_id IS NOT NULL"),
+            sqlite_where=text("deleted_at IS NULL AND owner_user_id IS NOT NULL"),
+        ),
+        Index("ix_knowledge_bases_workspace", "workspace_id"),
+    )
 
     kb_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    # 个人知识库归属人；管理员可管理全部用户的库。
+    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

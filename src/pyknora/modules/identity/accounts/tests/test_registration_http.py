@@ -53,6 +53,22 @@ async def test_register_requires_csrf_and_valid_input(client) -> None:
     assert (await _register(client, "new.user")) == 409
 
 
+async def test_register_rate_limit_survives_business_failures(app, client) -> None:
+    """业务失败（用户名冲突）不能回滚限流计数：连续尝试最终 429。"""
+    headers = await _csrf(client)
+    body = {"username": "rate.user", "password": PASSWORD, "display_name": "Rate"}
+    assert (
+        await client.post("/api/v1/auth/register", json=body, headers=headers)
+    ).status_code == 201
+    limit = app.state.settings.register_rate_limit_max
+    statuses = []
+    for _ in range(limit + 1):
+        response = await client.post("/api/v1/auth/register", json=body, headers=headers)
+        statuses.append(response.status_code)
+    assert statuses[-1] == 429
+    assert 409 in statuses
+
+
 async def test_register_admin_checks_the_code(client) -> None:
     wrong = await _register_admin(client, code="nope")
     assert wrong.status_code == 403

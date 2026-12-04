@@ -789,6 +789,13 @@ a {
   place-items: center;
   flex-shrink: 0;
   margin-top: 2px;
+  overflow: hidden;
+}
+.ai-avatar-logo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 .ai-body {
   min-width: 0;

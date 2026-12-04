@@ -33,6 +33,8 @@ async def build_entries(
     chunks: Sequence[TextChunk],
     model_provider: ModelProviderPort,
     tokenize: Tokenizer,
+    *,
+    generation_id: UUID | None = None,
 ) -> list[SearchEntry]:
     """把切片批量嵌入并构造为索引条目；不写库、不提交事务。
 
@@ -62,7 +64,7 @@ async def build_entries(
 
     entries: list[SearchEntry] = []
     for chunk, vector in zip(chunks, batch.vectors, strict=True):
-        source_ref: SourceRef = to_source_ref(ref, chunk)
+        source_ref: SourceRef = to_source_ref(ref, chunk, generation_id)
         entries.append(
             SearchEntry(
                 ref=source_ref,
@@ -106,7 +108,9 @@ async def ingest_entries(
         ValueError: 嵌入数量不符，或索引批次不满足写入端口的同构校验。
         DomainError: 尝试失效（INVALID_STATE）等端口侧拒绝。
     """
-    entries = await build_entries(ctx, ref, chunks, model_provider, tokenize)
+    entries = await build_entries(
+        ctx, ref, chunks, model_provider, tokenize, generation_id=generation_id
+    )
     # ★ upsert_pending 内部不 commit；提交/回滚都在调用方，失败时整批随事务回滚。
     #   真实 PostgresIndexWriter 还会注入 assert_current_attempt 回调在同一事务里锁定版本，
     #   FakeIndexWritePort 改用 valid_attempts 集合做门禁，两者语义一致。

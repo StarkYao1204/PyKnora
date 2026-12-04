@@ -51,7 +51,14 @@ class StreamEventTests(IsolatedAsyncioTestCase):
     def tearDown(self) -> None:
         registry.discard(self.run_id)
 
-    async def persist(self, status: str, content: str, citations: list, answer_kind: str) -> None:
+    async def persist(
+        self,
+        status: str,
+        content: str,
+        citations: list,
+        answer_kind: str,
+        refusal_code: str | None = None,
+    ) -> None:
         self.persisted.append((status, content, citations, answer_kind))
 
     async def validate(self, answer: str) -> list[CitationView]:

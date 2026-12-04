@@ -147,6 +147,8 @@ class JobType(str, Enum):
     CLEANUP_KB = "CLEANUP_KB"
     CLEANUP_WORKSPACE = "CLEANUP_WORKSPACE"
     MIGRATE_EMBEDDING = "MIGRATE_EMBEDDING"
+    # 工作区索引期参数变化后的全量重建：重解析/切片/嵌入并写入候选代次。
+    REBUILD_INDEX = "REBUILD_INDEX"
 
 
 class DeletionTargetType(str, Enum):
@@ -158,6 +160,38 @@ class DeletionTargetType(str, Enum):
 class EmbeddingMigrationStatus(str, Enum):
     """索引迁移计划状态：执行中 / 重建完成待校验激活 / 失败。"""
 
+    RUNNING = "RUNNING"
+    READY = "READY"
+    FAILED = "FAILED"
+
+
+class RefusalCode(str, Enum):
+    """拒答原因：前端据此展示可解释的说明。"""
+
+    NO_EVIDENCE = "NO_EVIDENCE"
+    INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
+    CITATIONS_INVALID = "CITATIONS_INVALID"
+    NO_CITATION = "NO_CITATION"
+
+
+class ModelConfigSource(str, Enum):
+    ENV = "ENV"
+    DB = "DB"
+
+
+class IndexConsistency(str, Enum):
+    MATCH = "MATCH"
+    MISMATCH = "MISMATCH"
+    UNKNOWN = "UNKNOWN"
+
+
+class QAStage(str, Enum):
+    RETRIEVING = "RETRIEVING"
+    GENERATING = "GENERATING"
+    VALIDATING = "VALIDATING"
+
+
+class IndexRebuildStatus(str, Enum):
     RUNNING = "RUNNING"
     READY = "READY"
     FAILED = "FAILED"

@@ -4,7 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import Icon from "./Icon.vue";
 import { auth, logout } from "../stores/auth";
 import { api } from "../api";
-import { chatState, loadHistory } from "../stores/chat";
+import { chatState, forgetConversation, refreshConversations } from "../stores/chat";
 
 const route = useRoute();
 const router = useRouter();
@@ -47,6 +47,28 @@ function openConversation(id: string) {
   router.push({ path: "/chat", query: { id } });
 }
 
+async function renameConversation(conversation: { id: string; title: string }) {
+  const title = window.prompt("重命名会话", conversation.title);
+  if (!title || !title.trim()) return;
+  try {
+    await api.renameConversation(auth.workspaceId, conversation.id, title.trim());
+    conversation.title = title.trim();
+  } catch (err: any) {
+    window.alert(err?.message || "重命名失败");
+  }
+}
+
+async function removeConversation(id: string) {
+  if (!window.confirm("确定删除该会话？消息会保留用于审计，但不再出现在列表。")) return;
+  try {
+    await api.deleteConversation(auth.workspaceId, id);
+    forgetConversation(id);
+    if (route.query.id === id) router.push({ path: "/chat" });
+  } catch (err: any) {
+    window.alert(err?.message || "删除失败");
+  }
+}
+
 async function ping() {
   try {
     await api.health();
@@ -82,7 +104,7 @@ watch(
   () => [auth.workspaceId, auth.user?.user_id],
   () => {
     if (auth.workspaceId && auth.user) {
-      loadHistory(`${auth.user.user_id}:${auth.workspaceId}`);
+      refreshConversations(auth.workspaceId);
       loadChatModel();
     }
   },
@@ -138,17 +160,39 @@ async function signOut() {
 
         <template v-if="chatState.items.length">
           <div class="nav-section">历史记录</div>
-          <button
+          <div
             v-for="conversation in chatState.items"
             :key="conversation.id"
-            class="history-item"
-            :class="{ active: chatState.activeId === conversation.id }"
-            :title="conversation.title"
-            @click="openConversation(conversation.id)"
+            class="history-row"
+            style="display: flex; align-items: center; gap: 2px"
           >
-            <Icon name="chat" :size="13" />
-            <span style="overflow: hidden; text-overflow: ellipsis">{{ conversation.title }}</span>
-          </button>
+            <button
+              class="history-item"
+              :class="{ active: chatState.activeId === conversation.id }"
+              :title="conversation.title"
+              style="flex: 1; min-width: 0"
+              @click="openConversation(conversation.id)"
+            >
+              <Icon name="chat" :size="13" />
+              <span style="overflow: hidden; text-overflow: ellipsis">{{ conversation.title }}</span>
+            </button>
+            <button
+              class="hist-op"
+              title="重命名"
+              style="border: 0; background: transparent; color: var(--muted); cursor: pointer"
+              @click.stop="renameConversation(conversation)"
+            >
+              ✎
+            </button>
+            <button
+              class="hist-op"
+              title="删除"
+              style="border: 0; background: transparent; color: var(--muted); cursor: pointer"
+              @click.stop="removeConversation(conversation.id)"
+            >
+              ✕
+            </button>
+          </div>
         </template>
       </nav>
 

@@ -16,7 +16,7 @@ import hashlib
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, update
 
@@ -31,7 +31,7 @@ from pyknora.contracts.enums import (
 from pyknora.contracts.errors import DomainError, ErrorCode
 from pyknora.contracts.identity import AuthContext, AuthzPort
 from pyknora.contracts.ingestion import JobStatusView, UploadAcceptedResponse
-from pyknora.contracts.knowledge import JobPayloadV1, VersionRef
+from pyknora.contracts.knowledge import JobPayloadV1, VersionDecision, VersionRef
 from pyknora.modules.ingestion.jobs import load_job
 from pyknora.modules.ingestion.models import IngestJob, JobAttempt, SourceBlob
 from pyknora.modules.ingestion.parsing import is_legacy_doc
@@ -129,8 +129,49 @@ async def upload_and_ingest_document(
     ctx: Annotated[AuthContext, Depends(current_context)],
     authz: Annotated[AuthzPort, Depends(get_authz)],
     file: UploadFile = File(...),
+    document_id: Annotated[uuid.UUID | None, Form()] = None,
 ) -> UploadAcceptedResponse | JSONResponse:
-    """受理一次上传：落库 + 投递，立刻返回 201。"""
+    """受理一次上传：落库 + 投递，立刻返回 201。
+
+    传 ``document_id`` 表示「上传新版本」：服务端校验文档归属后追加版本；
+    不传则按「库归属人 + 文件名」自动匹配同名文档。
+    """
+    return await _accept_upload(
+        request, ctx, authz, kb_id=kb_id, file=file, document_id=document_id
+    )
+
+
+@router.post(
+    "/documents/upload",
+    response_model=UploadAcceptedResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_csrf)],
+)
+async def upload_personal_document(
+    request: Request,
+    ctx: Annotated[AuthContext, Depends(current_context)],
+    authz: Annotated[AuthzPort, Depends(get_authz)],
+    file: UploadFile = File(...),
+    document_id: Annotated[uuid.UUID | None, Form()] = None,
+) -> UploadAcceptedResponse | JSONResponse:
+    """上传到当前用户的个人知识库；首次上传自动创建。"""
+    container = request.app.state.container
+    personal = await container.knowledge.ensure_personal_kb(ctx)
+    return await _accept_upload(
+        request, ctx, authz, kb_id=personal.kb_id, file=file, document_id=document_id
+    )
+
+
+async def _accept_upload(
+    request: Request,
+    ctx: AuthContext,
+    authz: AuthzPort,
+    *,
+    kb_id: uuid.UUID,
+    file: UploadFile,
+    document_id: uuid.UUID | None,
+) -> UploadAcceptedResponse | JSONResponse:
+    """上传受理主体：路径路由与个人库路由共用。"""
     await authz.require_kbs(ctx, [kb_id], GrantLevel.WRITE)
 
     filename = (file.filename or "untitled.txt").strip()
@@ -161,10 +202,38 @@ async def upload_and_ingest_document(
     content_sha256 = hashlib.sha256(raw).hexdigest()
 
     # ── 版本判定：独立短事务。判完立刻释放连接，不把判定锁进后续写入事务。 ──
-    async with container.session_factory() as db:
-        decision = await container.version_judge.judge_version(
-            ctx, kb_id, filename, content_sha256, db
+    if document_id is not None:
+        # 显式上传新版本：校验文档属于该库且当前用户可见（普通用户仅本人文件）。
+        doc = await container.documents.get_document(ctx, document_id)
+        if doc.kb_id != kb_id:
+            raise not_found("文档不存在。")
+        versions = await container.documents.list_versions(ctx, document_id)
+        active = next((item for item in versions if item.is_active), None)
+        if active is not None and active.content_sha256 == content_sha256:
+            body = UploadAcceptedResponse(
+                job_id=None,
+                verdict=VersionVerdict.UNCHANGED.value,
+                document_id=document_id,
+                version_id=active.version_id,
+                content_sha256=content_sha256,
+                job_status="SKIPPED",
+                version_no=active.version_no,
+                is_new_version=False,
+            )
+            return JSONResponse(
+                status_code=status.HTTP_200_OK, content=body.model_dump(mode="json")
+            )
+        decision = VersionDecision(
+            verdict=VersionVerdict.CHANGED,
+            document_id=document_id,
+            version_id=active.version_id if active is not None else None,
+            content_sha256=content_sha256,
         )
+    else:
+        async with container.session_factory() as db:
+            decision = await container.version_judge.judge_version(
+                ctx, kb_id, filename, content_sha256, db
+            )
 
     if (
         decision.verdict == VersionVerdict.UNCHANGED
@@ -179,6 +248,8 @@ async def upload_and_ingest_document(
             version_id=decision.version_id,
             content_sha256=content_sha256,
             job_status="SKIPPED",
+            version_no=None,
+            is_new_version=False,
         )
         # 同一路由两种状态码：已存在的资源不算「创建」，返回 200。
         return JSONResponse(status_code=status.HTTP_200_OK, content=body.model_dump(mode="json"))
@@ -197,6 +268,7 @@ async def upload_and_ingest_document(
 
     # 若之前同哈希版本登记过但未发布生效，直接复用该版本恢复入库，避免卡死。
     reused = next((v for v in existing_versions if v.content_sha256 == content_sha256), None)
+    is_new_version = False
     if reused is not None:
         version = reused
         if version.status != VersionStatus.READY.value:
@@ -220,6 +292,7 @@ async def upload_and_ingest_document(
             content_sha256=content_sha256,
             status=VersionStatus.QUEUED,
         )
+        is_new_version = True
 
     # 确保知识库已有生效索引代次：Worker 写索引时要靠它。并发下由唯一索引仲裁。
     await container.ensure_default_generation(ctx, kb_id)
@@ -283,6 +356,8 @@ async def upload_and_ingest_document(
         version_id=version.version_id,
         content_sha256=content_sha256,
         job_status="QUEUED",
+        version_no=version.version_no,
+        is_new_version=is_new_version,
     )
 
 

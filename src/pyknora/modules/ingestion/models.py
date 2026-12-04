@@ -118,7 +118,10 @@ class DocumentChunk(Base):
 
     __tablename__ = "document_chunks"
     __table_args__ = (
-        UniqueConstraint("version_id", "chunk_no", name="uq_document_chunks_version_no"),
+        UniqueConstraint(
+            "generation_id", "version_id", "chunk_no", name="uq_document_chunks_generation_no"
+        ),
+        Index("ix_document_chunks_generation_version", "generation_id", "version_id"),
     )
 
     chunk_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
@@ -126,6 +129,8 @@ class DocumentChunk(Base):
     kb_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     document_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     version_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    # 切片所属索引代次：重建期间新旧代次切片共存，旧引用仍能读到旧正文。
+    generation_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     chunk_no: Mapped[int] = mapped_column(Integer, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     locator: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)

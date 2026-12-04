@@ -195,5 +195,6 @@ async def change_password(
         principal.user_id,
         body.current_password.get_secret_value(),
         body.new_password.get_secret_value(),
+        principal.auth_session_id,
     )
     return ApiResponse(data=Ack(), request_id=request_id_of(request))

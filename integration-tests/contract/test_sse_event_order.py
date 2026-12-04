@@ -58,7 +58,13 @@ async def test_sse_contract_order_and_redacted_citations() -> None:
             )
         ]
 
-    async def persist(status: str, content: str, citations: list, answer_kind: str) -> None:
+    async def persist(
+        status: str,
+        content: str,
+        citations: list,
+        answer_kind: str,
+        refusal_code: str | None = None,
+    ) -> None:
         persisted.append((status, content, citations, answer_kind))
 
     events = [

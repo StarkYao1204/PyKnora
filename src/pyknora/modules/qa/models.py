@@ -13,6 +13,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKeyConstraint,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -27,6 +28,7 @@ class QaConversation(Base):
     __tablename__ = "qa_conversations"
     __table_args__ = (
         Index("ix_qa_conversations_scope_created", "workspace_id", "actor_id", "created_at"),
+        Index("ix_qa_conversations_scope_updated", "workspace_id", "actor_id", "updated_at"),
     )
 
     conversation_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
@@ -36,6 +38,11 @@ class QaConversation(Base):
     title: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 与迁移 0312 的 TIMESTAMP WITH TIME ZONE 保持一致（asyncpg 不接受裸列收到带时区值）。
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    message_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
 
 
 class QaMessage(Base):
@@ -72,5 +79,7 @@ class QaMessage(Base):
     answer_kind: Mapped[str] = mapped_column(
         String(16), nullable=False, default="ANSWER", server_default="ANSWER"
     )
+    # 拒答原因：NO_EVIDENCE / INSUFFICIENT_EVIDENCE / CITATIONS_INVALID / NO_CITATION。
+    refusal_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
     cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

@@ -9,10 +9,25 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import func, select
+from sqlalchemy import String, Uuid, column, func, select, table
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pyknora.modules.knowledge.models import Document, DocumentVersion, KnowledgeBase, Source
+
+# 只读用户显示名：用轻量表定义避免跨模块 import identity 的 ORM。
+_USERS = table(
+    "users",
+    column("user_id", Uuid),
+    column("display_name", String),
+)
+
+
+_WORKSPACE_MEMBERS = table(
+    "workspace_members",
+    column("workspace_id", Uuid),
+    column("user_id", Uuid),
+    column("enabled"),
+)
 
 
 class KnowledgeBaseRepository:
@@ -22,10 +37,23 @@ class KnowledgeBaseRepository:
         """按主键取知识库；不存在返回 None。"""
         return await db.get(KnowledgeBase, kb_id)
 
+    async def get_active_by_owner(
+        self, db: AsyncSession, workspace_id: uuid.UUID, owner_user_id: uuid.UUID
+    ) -> KnowledgeBase | None:
+        """取某用户的个人知识库（未删除）；每用户至多一个。"""
+        result = await db.execute(
+            select(KnowledgeBase).where(
+                KnowledgeBase.workspace_id == workspace_id,
+                KnowledgeBase.owner_user_id == owner_user_id,
+                KnowledgeBase.deleted_at.is_(None),
+            )
+        )
+        return result.scalar_one_or_none()
+
     async def get_active_by_name(
         self, db: AsyncSession, workspace_id: uuid.UUID, name: str
     ) -> KnowledgeBase | None:
-        """按工作区 + 名称取未删除知识库，用于同名冲突校验。"""
+        """按工作区 + 名称取未删除知识库；名称不再唯一，仅供生成可读名称时避让。"""
         result = await db.execute(
             select(KnowledgeBase).where(
                 KnowledgeBase.workspace_id == workspace_id,
@@ -33,7 +61,42 @@ class KnowledgeBaseRepository:
                 KnowledgeBase.deleted_at.is_(None),
             )
         )
-        return result.scalar_one_or_none()
+        return result.scalars().first()
+
+    async def display_name_of(self, db: AsyncSession, user_id: uuid.UUID) -> str | None:
+        try:
+            return await db.scalar(select(_USERS.c.display_name).where(_USERS.c.user_id == user_id))
+        except Exception:  # noqa: BLE001 - 局部测试库可能没有 users 表
+            return None
+
+    async def member_enabled(
+        self, db: AsyncSession, workspace_id: uuid.UUID, user_id: uuid.UUID
+    ) -> bool:
+        """归属成员必须存在且启用（管理员代建用户库时校验）。"""
+        value = await db.scalar(
+            select(_WORKSPACE_MEMBERS.c.enabled).where(
+                _WORKSPACE_MEMBERS.c.workspace_id == workspace_id,
+                _WORKSPACE_MEMBERS.c.user_id == user_id,
+            )
+        )
+        return bool(value)
+
+    async def display_names(
+        self, db: AsyncSession, user_ids: set[uuid.UUID]
+    ) -> dict[uuid.UUID, str]:
+        if not user_ids:
+            return {}
+        try:
+            rows = (
+                await db.execute(
+                    select(_USERS.c.user_id, _USERS.c.display_name).where(
+                        _USERS.c.user_id.in_(user_ids)
+                    )
+                )
+            ).all()
+        except Exception:  # noqa: BLE001 - 局部测试库可能没有 users 表
+            return {}
+        return {user_id: name for user_id, name in rows if name is not None}
 
     async def add(self, db: AsyncSession, kb: KnowledgeBase) -> KnowledgeBase:
         """新增知识库并 flush，使 kb_id 等默认值即时可用。"""
@@ -41,20 +104,21 @@ class KnowledgeBaseRepository:
         await db.flush()
         return kb
 
-    async def list_active(self, db: AsyncSession, workspace_id: uuid.UUID) -> list[KnowledgeBase]:
-        """列出工作区下所有未删除知识库。
-
-        第一阶段不做分页，直接全量返回（列表量小）；
-        后续大数据量再接入 shared/web/pagination.py 做 keyset 分页。
-        """
-        result = await db.execute(
-            select(KnowledgeBase)
-            .where(
-                KnowledgeBase.workspace_id == workspace_id,
-                KnowledgeBase.deleted_at.is_(None),
-            )
-            .order_by(KnowledgeBase.created_at.desc())
+    async def list_active(
+        self,
+        db: AsyncSession,
+        workspace_id: uuid.UUID,
+        *,
+        owner_user_id: uuid.UUID | None = None,
+    ) -> list[KnowledgeBase]:
+        """列出工作区下未删除知识库；给了归属人就只列该归属人的。"""
+        query = select(KnowledgeBase).where(
+            KnowledgeBase.workspace_id == workspace_id,
+            KnowledgeBase.deleted_at.is_(None),
         )
+        if owner_user_id is not None:
+            query = query.where(KnowledgeBase.owner_user_id == owner_user_id)
+        result = await db.execute(query.order_by(KnowledgeBase.created_at.desc()))
         return list(result.scalars().all())
 
 

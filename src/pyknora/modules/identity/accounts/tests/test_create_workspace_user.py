@@ -2,28 +2,25 @@
 
 import uuid
 
+from sqlalchemy import select
+
 from pyknora.contracts.enums import Role
 from pyknora.modules.identity.tenancy.models import Workspace, WorkspaceMember
 
 
 async def test_create_workspace_user(client, session_factory, create_user, login_as) -> None:
     administrator_id = await create_user()
-    workspace_id, other_workspace_id = uuid.uuid4(), uuid.uuid4()
+    other_workspace_id = uuid.uuid4()
     async with session_factory() as session:
-        session.add_all(
-            [
-                Workspace(workspace_id=workspace_id, name="Current"),
-                Workspace(workspace_id=other_workspace_id, name="Other"),
-            ]
-        )
-        await session.flush()
-        session.add(
-            WorkspaceMember(
-                workspace_id=workspace_id,
-                user_id=administrator_id,
-                role=Role.WORKSPACE_ADMIN.value,
+        membership = (
+            await session.scalars(
+                select(WorkspaceMember).where(WorkspaceMember.user_id == administrator_id)
             )
-        )
+        ).one()
+        # 账号默认是 USER；本用例要验证管理员建号，把它提升为管理员。
+        membership.role = Role.WORKSPACE_ADMIN.value
+        workspace_id = membership.workspace_id
+        session.add(Workspace(workspace_id=other_workspace_id, name="Other"))
         await session.commit()
 
     path = f"/api/v1/workspaces/{workspace_id}/members/create-user"

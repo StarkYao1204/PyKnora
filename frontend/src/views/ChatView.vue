@@ -23,9 +23,12 @@ type Message = {
   citations?: Citation[];
   status?: string;
   answerKind?: string;
+  refusalCode?: string;
   runId?: string;
   streaming?: boolean;
   stopped?: boolean;
+  stage?: string;
+  citationsOpen?: boolean;
 };
 
 const route = useRoute();
@@ -72,6 +75,20 @@ watch(
 
 async function loadKbs() {
   try {
+    if (!auth.isAdmin) {
+      // 普通用户不需要选择知识库：自动使用自己的个人知识库（首次调用自动创建）。
+      const personal = await api.ensurePersonalKb(auth.workspaceId);
+      kbs.value = [
+        {
+          kb_id: personal.kb_id,
+          name: personal.name,
+          owner_user_id: auth.user?.user_id,
+          owner_display_name: auth.displayName,
+        },
+      ];
+      selectedKbIds.value = [personal.kb_id];
+      return;
+    }
     kbs.value = await api.kbs(auth.workspaceId);
     if (!selectedKbIds.value.length && kbs.value.length) {
       selectedKbIds.value = [kbs.value[0].kb_id];
@@ -118,15 +135,18 @@ async function loadConversation(id: string) {
     return;
   }
   try {
-    const rows = await api.messages(auth.workspaceId, id);
+    const page = await api.messages(auth.workspaceId, id);
+    const rows = page?.items || [];
     conversationId.value = id;
     chatState.activeId = id;
     messages.value = rows.map((row: any) => ({
-      role: row.role === "user" ? "user" : "assistant",
+      role: row.role === "USER" ? "user" : "assistant",
       content: row.content || "",
       citations: row.citations || [],
       status: row.status,
       answerKind: row.answer_kind,
+      refusalCode: row.refusal_code,
+      citationsOpen: false,
     }));
     const meta = chatState.items.find((item) => item.id === id);
     if (meta?.kbIds?.length) selectedKbIds.value = meta.kbIds;
@@ -140,7 +160,11 @@ function send() {
   const text = query.value.trim();
   if (!text) return;
   if (!selectedKbIds.value.length) {
-    toast.info("请先在输入框下方选择要检索的知识库");
+    toast.info(
+      auth.isAdmin
+        ? "请先在输入框下方选择要检索的知识库"
+        : "个人知识库尚未就绪，请刷新页面或先在知识库页上传文档",
+    );
     return;
   }
   const userMessage: Message = { role: "user", content: text };
@@ -151,13 +175,15 @@ function send() {
     streaming: true,
   };
   messages.value.push(userMessage, assistant);
+  // 必须拿 push 后的响应式代理再修改；直接改原始 assistant 对象不会触发视图更新，
+  // 表现就是“答案在结束时整段出现”而不是逐字流式。
+  const current = messages.value[messages.value.length - 1];
   query.value = "";
   streaming.value = true;
   stick.value = true;
   scrollToBottom(true);
 
   controller = new AbortController();
-  const current = assistant;
   buffer = "";
   const body: Record<string, unknown> = {
     query: text,
@@ -182,6 +208,10 @@ function send() {
           updatedAt: Date.now(),
         });
       },
+      onStage: (stage) => {
+        current.stage = stage?.message || stage?.stage || "";
+        if (stick.value) scrollToBottom();
+      },
       onDelta: (delta) => {
         buffer += delta;
         if (!raf) {
@@ -195,17 +225,15 @@ function send() {
       },
       onCitations: (items) => {
         current.citations = items;
-        if (items.length) {
-          activeCitation.value = items[0];
-          sourceOpen.value = true;
-          loadExcerpt(items[0]);
-        }
+        // 引用抽屉默认收起，不挤占正文；用户点击引用编号或“查看引用”再展开。
       },
       onDone: (done) => {
         flush();
         current.content = done.answer || current.content;
         current.status = done.status;
         current.answerKind = done.answer_kind;
+        current.refusalCode = done.refusal_code;
+        current.stage = "";
         current.streaming = false;
         streaming.value = false;
         controller = null;
@@ -319,9 +347,24 @@ function onAnswerClick(event: MouseEvent) {
   const cite = target.closest("[data-cite]") as HTMLElement | null;
   if (!cite) return;
   const rank = Number(cite.dataset.cite);
-  const message = messages.value.find((item) => item.citations?.some((c) => c.rank === rank));
+  const box = target.closest("[data-message-index]") as HTMLElement | null;
+  const index = Number(box?.dataset.messageIndex ?? -1);
+  const message = messages.value[index];
   const citation = message?.citations?.find((c) => c.rank === rank);
   if (citation) openCitation(citation);
+}
+
+function toggleCitations(message: Message) {
+  message.citationsOpen = !message.citationsOpen;
+}
+
+function refusalText(code?: string) {
+  if (code === "NO_EVIDENCE") return "未检索到可用证据：请检查知识库是否已入库，或补充相关文档。";
+  if (code === "INSUFFICIENT_EVIDENCE")
+    return "检索到的内容相关度不足：请补充文档，或把问题描述得更具体。";
+  if (code === "NO_CITATION") return "模型回答未标注任何可核验的引用，已按拒答处理。";
+  if (code === "CITATIONS_INVALID") return "模型标注的引用均未通过服务端核验，已按拒答处理。";
+  return "";
 }
 
 function openCitation(citation: Citation) {
@@ -379,8 +422,13 @@ function onUploaded() {
           <template v-for="(message, index) in messages" :key="index">
             <div v-if="message.role === 'user'" class="msg-user">{{ message.content }}</div>
             <div v-else class="msg-ai">
-              <div class="ai-avatar"><Icon name="spark" :size="14" /></div>
+              <div class="ai-avatar">
+                <img src="/logo-icon.png" alt="PyKnora" class="ai-avatar-logo" />
+              </div>
               <div class="ai-body">
+                <div v-if="message.streaming && message.stage" class="verify-line">
+                  <span class="spin"></span> {{ message.stage }}
+                </div>
                 <div v-if="message.citations?.length" class="verify-line">
                   <Icon name="check" :size="12" />
                   已核验 {{ message.citations.length }} 处授权证据
@@ -388,12 +436,29 @@ function onUploaded() {
                 </div>
                 <div
                   class="answer-text"
+                  :data-message-index="index"
                   :class="{ 'stream-cursor': message.streaming }"
                   v-html="renderAnswer(message.content || (message.streaming ? '' : '（无内容）'))"
                   @click="onAnswerClick"
                 ></div>
+                <div
+                  v-if="['REFUSAL', 'NONE'].includes(message.answerKind || '') && message.refusalCode"
+                  class="badge warn"
+                  style="margin-top: 8px; display: block; line-height: 1.6"
+                >
+                  {{ refusalText(message.refusalCode) }}
+                </div>
                 <div v-if="message.stopped" class="hint" style="margin-top: 8px">已停止生成</div>
-                <div v-if="message.citations?.length" class="cite-cards">
+                <button
+                  v-if="message.citations?.length"
+                  class="btn ghost sm"
+                  style="margin-top: 8px"
+                  @click="toggleCitations(message)"
+                >
+                  <Icon name="doc" :size="12" />
+                  {{ message.citationsOpen ? "收起引用" : `查看引用 (${message.citations.length})` }}
+                </button>
+                <div v-if="message.citationsOpen && message.citations?.length" class="cite-cards">
                   <button
                     v-for="citation in message.citations"
                     :key="citation.rank"
@@ -431,18 +496,31 @@ function onUploaded() {
               <Icon name="upload" :size="13" /> 上传文档
             </button>
             <div class="composer-kbs">
-              <button
-                v-for="kb in kbs"
-                :key="kb.kb_id"
-                class="chip"
-                :class="{ on: selectedKbIds.includes(kb.kb_id) }"
-                type="button"
-                @click="toggleKb(kb.kb_id)"
-              >
-                <span class="chip-dot"></span>
-                {{ kb.name }}
-              </button>
-              <span v-if="!kbs.length" class="hint">暂无知识库，请管理员先创建</span>
+              <template v-if="auth.isAdmin">
+                <button
+                  v-for="kb in kbs"
+                  :key="kb.kb_id"
+                  class="chip"
+                  :class="{ on: selectedKbIds.includes(kb.kb_id) }"
+                  type="button"
+                  :title="kb.owner_display_name ? `归属：${kb.owner_display_name}` : kb.name"
+                  @click="toggleKb(kb.kb_id)"
+                >
+                  <span class="chip-dot"></span>
+                  {{ kb.name }}
+                </button>
+                <span v-if="!kbs.length" class="hint">工作区还没有用户知识库</span>
+              </template>
+              <template v-else>
+                <span
+                  class="chip on"
+                  :title="kbs[0]?.name || '个人知识库'"
+                  style="cursor: default"
+                >
+                  <span class="chip-dot"></span>
+                  我的知识库{{ kbs[0]?.name ? ` · ${kbs[0].name}` : "" }}
+                </span>
+              </template>
             </div>
             <button class="send" :disabled="streaming || !query.trim()" aria-label="发送" @click="send">
               <Icon :name="streaming ? 'stop' : 'send'" :size="16" />

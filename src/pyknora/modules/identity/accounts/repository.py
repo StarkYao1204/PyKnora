@@ -10,7 +10,7 @@ import hashlib
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pyknora.contracts.enums import UserStatus
@@ -81,6 +81,29 @@ class AuthSessionRepository:
         session.add(auth_session)
         await session.flush()
         return auth_session
+
+    async def revoke_all(
+        self,
+        session: AsyncSession,
+        user_id: uuid.UUID,
+        *,
+        keep_auth_session_id: uuid.UUID | None = None,
+        now: datetime | None = None,
+    ) -> int:
+        """撤销某账号全部未注销会话；可保留当前会话（改密场景）。"""
+        revoked_at = now or utc_now()
+        query = (
+            update(AuthSession)
+            .where(
+                AuthSession.user_id == user_id,
+                AuthSession.revoked_at.is_(None),
+            )
+            .values(revoked_at=revoked_at)
+        )
+        if keep_auth_session_id is not None:
+            query = query.where(AuthSession.auth_session_id != keep_auth_session_id)
+        result = await session.execute(query)
+        return int(result.rowcount or 0)
 
     async def count_active(self, session: AsyncSession, user_id: uuid.UUID, now: datetime) -> int:
         """该账号当前有效的会话数（调试与限流诊断用）。"""

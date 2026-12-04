@@ -31,10 +31,10 @@ async def workspaces(session_factory, create_user):
     seed = WorkspaceSeed(
         first=uuid.uuid4(),
         second=uuid.uuid4(),
-        administrator=await create_user("admin", OLD_PASSWORD),
-        member=await create_user("member", OLD_PASSWORD),
-        second_administrator=await create_user("second-admin", OLD_PASSWORD),
-        second_member=await create_user("second-member", OLD_PASSWORD),
+        administrator=await create_user("admin", OLD_PASSWORD, with_membership=False),
+        member=await create_user("member", OLD_PASSWORD, with_membership=False),
+        second_administrator=await create_user("second-admin", OLD_PASSWORD, with_membership=False),
+        second_member=await create_user("second-member", OLD_PASSWORD, with_membership=False),
     )
     async with session_factory.begin() as session:
         session.add_all(
@@ -139,7 +139,7 @@ async def test_remove_member_is_a_reversible_disable(app, client, workspaces, lo
     assert restored.status_code == 200 and restored.json()["data"]["enabled"] is True
 
 
-async def test_self_change_keeps_existing_sessions(app, client, create_user, login_as) -> None:
+async def test_change_password_revokes_other_sessions(app, client, create_user, login_as) -> None:
     await create_user("member", OLD_PASSWORD)
     path = "/api/v1/auth/change-password"
     async with (
@@ -154,13 +154,14 @@ async def test_self_change_keeps_existing_sessions(app, client, create_user, log
         wrong = await client.post(path, json={**body, "current_password": "wrong"}, headers=headers)
         assert wrong.status_code == 401
         assert (await client.post(path, json=body, headers=headers)).json()["data"] == {"ok": True}
+        # 当前会话保留，其他已登录会话立即失效。
         assert (await client.get("/api/v1/auth/me")).status_code == 200
-        assert (await other_device.get("/api/v1/auth/me")).status_code == 200
+        assert (await other_device.get("/api/v1/auth/me")).status_code == 401
         await login_as(new_device, "member", OLD_PASSWORD, expected_status=401)
         await login_as(new_device, "member", NEW_PASSWORD)
 
 
-async def test_admin_resets_member_password_and_keeps_sessions(
+async def test_admin_resets_member_password_and_revokes_sessions(
     app, client, workspaces, login_as
 ) -> None:
     headers = await login_as(client, "admin", OLD_PASSWORD)
@@ -198,8 +199,8 @@ async def test_admin_resets_member_password_and_keeps_sessions(
         changed = await client.post(path, json=body, headers=headers)
         assert changed.status_code == 200
         assert changed.json()["data"] == {"ok": True}
-        # 已登录的设备不受影响；新登录必须用新口令。
-        assert (await device.get("/api/v1/auth/me")).status_code == 200
-        assert (await second_device.get("/api/v1/auth/me")).status_code == 200
+        # 管理员重置口令后，该成员所有旧会话立即失效；新登录必须用新口令。
+        assert (await device.get("/api/v1/auth/me")).status_code == 401
+        assert (await second_device.get("/api/v1/auth/me")).status_code == 401
         await login_as(new_device, "member", OLD_PASSWORD, expected_status=401)
         await login_as(new_device, "member", NEW_PASSWORD)

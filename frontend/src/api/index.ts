@@ -72,6 +72,9 @@ export const api = {
   kbs(workspaceId: string) {
     return request<any[]>(`${ws(workspaceId)}/knowledge-bases`);
   },
+  ensurePersonalKb(workspaceId: string) {
+    return request<any>(`${ws(workspaceId)}/knowledge-bases/personal`, { method: "POST" });
+  },
   createKb(workspaceId: string, body: Record<string, unknown>) {
     return request(`${ws(workspaceId)}/knowledge-bases`, { method: "POST", body });
   },
@@ -98,10 +101,16 @@ export const api = {
   },
 
   /* ingestion */
-  upload(workspaceId: string, kbId: string, file: File) {
+  upload(workspaceId: string, kbId: string, file: File, documentId?: string) {
     const form = new FormData();
     form.append("file", file);
+    if (documentId) form.append("document_id", documentId);
     return uploadFile<any>(`${ws(workspaceId)}/knowledge-bases/${kbId}/documents/upload`, form);
+  },
+  uploadPersonal(workspaceId: string, file: File) {
+    const form = new FormData();
+    form.append("file", file);
+    return uploadFile<any>(`${ws(workspaceId)}/documents/upload`, form);
   },
   job(workspaceId: string, jobId: string) {
     return request<any>(`${ws(workspaceId)}/ingestion-jobs/${jobId}`);
@@ -116,6 +125,12 @@ export const api = {
   },
   saveRetrievalSettings(workspaceId: string, body: Record<string, unknown>) {
     return request(`${ws(workspaceId)}/retrieval/settings`, { method: "PUT", body });
+  },
+  startIndexRebuild(workspaceId: string, body: Record<string, unknown>) {
+    return request<any>(`${ws(workspaceId)}/retrieval/index-rebuilds`, { method: "POST", body });
+  },
+  indexRebuild(workspaceId: string, planId: string) {
+    return request<any>(`${ws(workspaceId)}/retrieval/index-rebuilds/${planId}`);
   },
   generations(workspaceId: string, kbId: string) {
     return request<any[]>(`${ws(workspaceId)}/retrieval/knowledge-bases/${kbId}/generations`);
@@ -188,10 +203,32 @@ export const api = {
   readiness(workspaceId: string) {
     return data(`${ws(workspaceId)}/model-configs/readiness`);
   },
+  effectiveModels(workspaceId: string) {
+    return data<any>(`${ws(workspaceId)}/model-configs/effective`);
+  },
+  switchEmbedding(workspaceId: string, configId: string, kbId: string, settings?: unknown) {
+    return data(`${ws(workspaceId)}/model-configs/EMBEDDING/${configId}/switch`, {
+      method: "POST",
+      body: { kb_id: kbId, settings: settings ?? null },
+    });
+  },
 
   /* qa */
-  messages(workspaceId: string, conversationId: string) {
-    return request<any[]>(`${ws(workspaceId)}/qa/conversations/${conversationId}/messages`);
+  conversations(workspaceId: string, limit = 30) {
+    return request<any>(`${ws(workspaceId)}/qa/conversations?limit=${limit}`);
+  },
+  renameConversation(workspaceId: string, conversationId: string, title: string) {
+    return request(`${ws(workspaceId)}/qa/conversations/${conversationId}`, {
+      method: "PATCH",
+      body: { title },
+    });
+  },
+  deleteConversation(workspaceId: string, conversationId: string) {
+    return request(`${ws(workspaceId)}/qa/conversations/${conversationId}`, { method: "DELETE" });
+  },
+  messages(workspaceId: string, conversationId: string, before?: string) {
+    const query = before ? `?before=${encodeURIComponent(before)}` : "";
+    return request<any>(`${ws(workspaceId)}/qa/conversations/${conversationId}/messages${query}`);
   },
   cancelRun(workspaceId: string, runId: string) {
     return request(`${ws(workspaceId)}/qa/runs/${runId}/cancel`, { method: "POST" });

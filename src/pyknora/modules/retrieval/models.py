@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     CheckConstraint,
     DateTime,
     Enum,
@@ -74,7 +75,11 @@ GENERATION_VIEW_COLUMNS = (
 
 
 class WorkspaceRetrievalSetting(Base):
-    """工作区级检索参数；缺省时回落到 Settings 中的全局默认值。"""
+    """工作区级检索参数；缺省时回落到 Settings 中的全局默认值。
+
+    查询期参数保存即生效；索引期参数（``index_*`` 与 ``embedding_config_id``）
+    需要重建候选代次并激活后才生效。
+    """
 
     __tablename__ = "retrieval_settings"
     __table_args__ = (
@@ -95,6 +100,46 @@ class WorkspaceRetrievalSetting(Base):
     rrf_min_score: Mapped[float] = mapped_column(
         Float, nullable=False, default=0.0, server_default="0"
     )
+    candidate_pool: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=30, server_default="30"
+    )
+    rrf_k: Mapped[int] = mapped_column(Integer, nullable=False, default=60, server_default="60")
+    vector_weight: Mapped[float] = mapped_column(
+        Float, nullable=False, default=1.0, server_default="1"
+    )
+    keyword_weight: Mapped[float] = mapped_column(
+        Float, nullable=False, default=1.0, server_default="1"
+    )
+    rerank_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    rerank_top_n: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=20, server_default="20"
+    )
+    rerank_relative_floor: Mapped[float] = mapped_column(
+        Float, nullable=False, default=0.0, server_default="0"
+    )
+    default_mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="hybrid", server_default="hybrid"
+    )
+    query_rewrite_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    # ── 索引期参数（需重建后生效）──
+    index_chunk_size: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=400, server_default="400"
+    )
+    index_chunk_overlap: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    index_max_chars: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=800, server_default="800"
+    )
+    preprocessing_version: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="v1", server_default="v1"
+    )
+    embedding_config_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -156,10 +201,17 @@ class EmbeddingMigration(Base):
     plan_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     kb_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    # 迁移类型：EMBEDDING（仅重嵌入）/ FULL（按新切片配置重解析、切片、嵌入）。
+    kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="EMBEDDING", server_default="EMBEDDING"
+    )
     from_generation_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     to_generation_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     from_config_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     to_config_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    # 切片配置快照：FULL 重建时记录新旧 profile，便于审计与重跑。
+    from_profile: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    to_profile: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     status: Mapped[EmbeddingMigrationStatus] = mapped_column(
         Enum(
             EmbeddingMigrationStatus,

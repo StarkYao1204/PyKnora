@@ -25,7 +25,7 @@ from pyknora.contracts.identity import (
 )
 from pyknora.contracts.runtime import AuditPort
 from pyknora.modules.identity.accounts.models import User
-from pyknora.modules.identity.accounts.repository import UserRepository
+from pyknora.modules.identity.accounts.repository import AuthSessionRepository, UserRepository
 from pyknora.modules.identity.tenancy.models import WorkspaceMember
 from pyknora.modules.identity.tenancy.repository import (
     MemberRepository,
@@ -61,6 +61,7 @@ class TenancyService:
         self._workspaces = WorkspaceRepository()
         self._members = MemberRepository()
         self._users = UserRepository()
+        self._sessions = AuthSessionRepository()
 
     async def _audit_member(self, ctx: AuthContext, action: str, user_id: uuid.UUID) -> None:
         if self._audit is None:
@@ -206,6 +207,8 @@ class TenancyService:
             if user is None:
                 raise not_found()
             user.password_hash = await to_thread(hash_password, new_password)
+            # 管理员重置口令后，目标账号的全部旧会话立即失效。
+            await self._sessions.revoke_all(session, user_id)
         await self._audit_member(ctx, "MEMBER_PASSWORD_RESET", user_id)
 
     async def remove_member(self, ctx: AuthContext, user_id: uuid.UUID) -> WorkspaceMemberView:

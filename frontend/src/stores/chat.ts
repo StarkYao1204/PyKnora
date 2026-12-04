@@ -1,4 +1,5 @@
 import { reactive } from "vue";
+import { api } from "../api";
 
 export type ConversationMeta = {
   id: string;
@@ -7,23 +8,24 @@ export type ConversationMeta = {
   updatedAt: number;
 };
 
-const PREFIX = "pyknora.chat.";
 export const chatState = reactive({
   items: [] as ConversationMeta[],
   activeId: "",
   key: "",
 });
 
-function storageKey() {
-  return chatState.key ? `${PREFIX}${chatState.key}` : "";
-}
-
-export function loadHistory(key: string) {
-  chatState.key = key;
-  chatState.activeId = "";
+/** 从服务端加载会话列表（最近更新时间倒序）；不再依赖 localStorage。 */
+export async function refreshConversations(workspaceId: string) {
+  chatState.key = workspaceId;
   try {
-    const raw = localStorage.getItem(storageKey());
-    chatState.items = raw ? JSON.parse(raw) : [];
+    const page = await api.conversations(workspaceId);
+    const items = (page?.items || []).map((row: any) => ({
+      id: row.conversation_id,
+      title: row.title || "新会话",
+      kbIds: row.kb_ids || [],
+      updatedAt: new Date(row.updated_at).getTime(),
+    }));
+    chatState.items = items;
   } catch {
     chatState.items = [];
   }
@@ -34,11 +36,16 @@ export function rememberConversation(meta: ConversationMeta) {
   if (index >= 0) chatState.items[index] = { ...chatState.items[index], ...meta };
   else chatState.items.unshift(meta);
   chatState.items.sort((a, b) => b.updatedAt - a.updatedAt);
-  chatState.items = chatState.items.slice(0, 30);
-  persist();
+  chatState.items = chatState.items.slice(0, 50);
 }
 
-function persist() {
-  if (!storageKey()) return;
-  localStorage.setItem(storageKey(), JSON.stringify(chatState.items));
+export function forgetConversation(id: string) {
+  chatState.items = chatState.items.filter((item) => item.id !== id);
+  if (chatState.activeId === id) chatState.activeId = "";
+}
+
+// 兼容旧调用：不再读写 localStorage，只清理当前激活会话。
+export function loadHistory(key: string) {
+  chatState.key = key;
+  chatState.activeId = "";
 }

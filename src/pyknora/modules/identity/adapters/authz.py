@@ -190,11 +190,16 @@ class AuthzAdapter:
             return
         if kb_ids and self._kb_scope is not None:
             wanted = list(dict.fromkeys(kb_ids))
-            found = await self._kb_scope.find_active_kbs(ctx.workspace_id, wanted, tx)
-            if set(found) != set(wanted):
-                await self._reject_kbs_outside_workspace(
-                    [kb_id for kb_id in wanted if kb_id not in set(found)], tx
-                )
+            access = await self._kb_scope.find_kb_access(wanted, tx)
+            missing = [kb_id for kb_id in wanted if kb_id not in access]
+            if missing:
+                await self._reject_kbs_outside_workspace(missing, tx)
+            if any(item.workspace_id != ctx.workspace_id for item in access.values()):
+                raise forbidden()
+            if not ctx.is_admin:
+                # 普通用户只能访问自己的个人知识库；同工作区他人库按不存在处理。
+                if any(item.owner_user_id != ctx.actor_id for item in access.values()):
+                    raise not_found("知识库不存在。")
         granted = level_of(ctx.role) if ctx.role is not None else None
         if granted is None or not _satisfies(granted, action):
             raise forbidden()

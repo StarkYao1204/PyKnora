@@ -10,11 +10,13 @@ from sqlalchemy import (
     JSON,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     UniqueConstraint,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -25,7 +27,18 @@ class ModelConfig(Base):
     """按 (workspace_id, model_type, config_version) 唯一；同租户同用途仅一个 ACTIVE。"""
 
     __tablename__ = "model_configs"
-    __table_args__ = (UniqueConstraint("workspace_id", "model_type", "config_version"),)
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "model_type", "config_version"),
+        # 同一工作区同一用途最多一个 ACTIVE，并发启用由数据库兜底。
+        Index(
+            "uq_model_configs_active_per_type",
+            "workspace_id",
+            "model_type",
+            unique=True,
+            postgresql_where=text("status = 'ACTIVE'"),
+            sqlite_where=text("status = 'ACTIVE'"),
+        ),
+    )
 
     model_config_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     workspace_id: Mapped[uuid.UUID] = mapped_column(

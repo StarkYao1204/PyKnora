@@ -18,10 +18,28 @@ from pyknora.modules.identity.tenancy.models import Workspace, WorkspaceMember
 
 
 class _StubKbScope:
-    """KnowledgeScopePort 的测试替身：一张「库 → 工作区」表，不在表里的库视为不存在。"""
+    """KnowledgeScopePort 的测试替身：一张「库 → 工作区/归属人」表，不在表里的库视为不存在。"""
 
-    def __init__(self, existing: dict[uuid.UUID, uuid.UUID] | None = None) -> None:
+    def __init__(
+        self,
+        existing: dict[uuid.UUID, uuid.UUID] | None = None,
+        owners: dict[uuid.UUID, uuid.UUID] | None = None,
+    ) -> None:
         self.existing = existing or {}
+        self.owners = owners or {}
+
+    async def find_kb_access(self, kb_ids, tx=None):
+        from pyknora.contracts.identity import KbAccess
+
+        return {
+            kb_id: KbAccess(
+                kb_id=kb_id,
+                workspace_id=self.existing[kb_id],
+                owner_user_id=self.owners.get(kb_id),
+            )
+            for kb_id in kb_ids
+            if kb_id in self.existing
+        }
 
     async def find_active_kbs(self, workspace_id, kb_ids, tx=None):
         return [kb_id for kb_id in kb_ids if self.existing.get(kb_id) == workspace_id]
@@ -218,7 +236,10 @@ async def test_batch_with_a_foreign_knowledge_base_is_forbidden(session_factory)
 async def test_existing_knowledge_base_passes(session_factory) -> None:
     user_id, ws_id = await _seed(session_factory, role="USER")
     kb_id = uuid.uuid4()
-    scoped = AuthzAdapter(session_factory, kb_scope=_StubKbScope({kb_id: ws_id}))
+    scoped = AuthzAdapter(
+        session_factory,
+        kb_scope=_StubKbScope({kb_id: ws_id}, owners={kb_id: user_id}),
+    )
     assert (
         await scoped.require_kbs(_ctx(user_id, ws_id, Role.USER), [kb_id], GrantLevel.READ)
     ).kb_ids == [kb_id]

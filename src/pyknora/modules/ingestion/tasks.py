@@ -221,17 +221,21 @@ async def run_ingest_file(payload: JobPayloadV1, deps: TaskDeps, uow: UnitOfWork
         policy = chunk_policy_for(parsed, deps.policy)
         chunks = await deps.chunker.chunk(deps.ctx, parsed, policy)
         await report(IngestStage.EMBED)
-        entries = await build_entries(deps.ctx, ref, chunks, deps.model_provider, deps.tokenize)
+        # 先取当前可写代次：切片 ID 与索引条目都按代次隔离，重建不会覆盖旧正文。
+        async with uow.transaction() as tx:
+            generation_id = await deps.generation_resolver.active_generation(payload, tx)
+        entries = await build_entries(
+            deps.ctx, ref, chunks, deps.model_provider, deps.tokenize, generation_id=generation_id
+        )
 
         # 事务②：正文、索引、发布、终结同进同退。先写后发：索引写成功才切生效版本；
         # 切换失败由本事务回滚连带索引一起撤销。
         async with uow.transaction() as tx:
             await report(IngestStage.INDEX, tx)
-            generation_id = await deps.generation_resolver.active_generation(payload, tx)
             written = await deps.index_writer.upsert_pending(attempt, generation_id, entries, tx)
             if deps.chunk_store is not None:
                 # 正文与索引共用本事务：不会出现「引用能查到正文、检索却搜不到」的半成品。
-                await deps.chunk_store.save(tx, ref, chunks, parsed)
+                await deps.chunk_store.save(tx, ref, chunks, parsed, generation_id)
             await report(IngestStage.PUBLISH, tx)
             if deps.publisher is not None:
                 await deps.publisher.activate_version(deps.ctx, ref, tx)

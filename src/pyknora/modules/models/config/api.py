@@ -13,14 +13,16 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict
 
 from pyknora.contracts.common import Ack, ApiResponse, Page
-from pyknora.contracts.enums import ModelType, Role
+from pyknora.contracts.enums import GrantLevel, ModelType, Role
 from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.models import (
+    EffectiveModelConfigsView,
     ModelConfigInput,
     ModelConfigSlotsView,
     ModelConfigView,
     ProbeResult,
 )
+from pyknora.contracts.retrieval import IndexBuildSettings, IndexRebuildPlan
 from pyknora.modules.models.config.schemas import ChatModelOption
 from pyknora.modules.models.config.service import ModelConfigService
 from pyknora.shared.web.dependencies import (
@@ -46,6 +48,17 @@ async def list_slots(
     service: Annotated[ModelConfigService, Depends(get_model_config)],
 ) -> ApiResponse[ModelConfigSlotsView]:
     result = await service.list_slots(ctx)
+    return ApiResponse(data=result, request_id=request_id_of(request))
+
+
+@router.get("/effective", response_model=ApiResponse[EffectiveModelConfigsView])
+async def effective_configs(
+    request: Request,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+    service: Annotated[ModelConfigService, Depends(get_model_config)],
+) -> ApiResponse[EffectiveModelConfigsView]:
+    """模型生效视图：来源（env/db）、配置详情、探测与索引一致性。"""
+    result = await service.effective_configs(ctx)
     return ApiResponse(data=result, request_id=request_id_of(request))
 
 
@@ -155,6 +168,35 @@ class ModelReadinessView(BaseModel):
     can_manage_all: bool
     can_switch_chat: bool
     slots: list[SlotReadiness]
+
+
+class SwitchEmbeddingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kb_id: uuid.UUID
+    settings: IndexBuildSettings | None = None
+
+
+@router.post(
+    "/EMBEDDING/{model_config_id}/switch",
+    response_model=ApiResponse[IndexRebuildPlan],
+    dependencies=[Depends(require_csrf)],
+)
+async def switch_embedding_config(
+    request: Request,
+    model_config_id: uuid.UUID,
+    body: SwitchEmbeddingRequest,
+    ctx: Annotated[AuthContext, Depends(require_admin)],
+    service: Annotated[ModelConfigService, Depends(get_model_config)],
+) -> ApiResponse[IndexRebuildPlan]:
+    """切换 Embedding 配置：必须走索引重建并切换，绝不直接激活破坏现有索引。"""
+    container = request.app.state.container
+    await service.get_version(ctx, ModelType.EMBEDDING, model_config_id)
+    await container.authz.require_kbs(ctx, [body.kb_id], GrantLevel.MANAGE)
+    settings = body.settings or (await container.retrieval_settings.get(ctx.workspace_id)).index
+    target = settings.model_copy(update={"embedding_config_id": model_config_id})
+    plan = await container.index_rebuild.start(ctx, body.kb_id, target)
+    return ApiResponse(data=plan, request_id=request_id_of(request))
 
 
 @router.get("/readiness", response_model=ApiResponse[ModelReadinessView])

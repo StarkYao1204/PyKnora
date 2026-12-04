@@ -15,6 +15,10 @@ const types = [
 const activeType = ref("CHAT");
 const configs = ref<any[]>([]);
 const slots = ref<any>({ items: [] });
+const effective = ref<any>({ items: [] });
+const kbs = ref<any[]>([]);
+const embeddingKbId = ref("");
+const rebuildPlan = ref<any>(null);
 const loading = ref(false);
 const createOpen = ref(false);
 const busyId = ref("");
@@ -34,7 +38,40 @@ onMounted(async () => {
 watch(activeType, loadConfigs);
 
 async function loadAll() {
-  await Promise.all([loadConfigs(), loadSlots()]);
+  await Promise.all([loadConfigs(), loadSlots(), loadEffective(), loadKbs()]);
+}
+
+async function loadEffective() {
+  try {
+    effective.value = await api.effectiveModels(auth.workspaceId);
+  } catch {
+    effective.value = { items: [] };
+  }
+}
+
+async function loadKbs() {
+  try {
+    kbs.value = await api.kbs(auth.workspaceId);
+    if (!embeddingKbId.value && kbs.value.length) embeddingKbId.value = kbs.value[0].kb_id;
+  } catch {
+    kbs.value = [];
+  }
+}
+
+function effectiveSlot(type: string) {
+  return (effective.value.items || []).find((item: any) => item.model_type === type);
+}
+
+function sourceLabel(source?: string) {
+  if (source === "ENV") return "服务器环境变量";
+  if (source === "DB") return "管理员手动配置";
+  return "未配置";
+}
+
+function consistencyClass(value?: string) {
+  if (value === "MATCH") return "ok";
+  if (value === "MISMATCH") return "danger";
+  return "muted";
 }
 
 async function loadSlots() {
@@ -108,11 +145,30 @@ async function probe(config: any) {
 async function activate(config: any) {
   busyId.value = config.model_config_id;
   try {
-    await api.activateModel(auth.workspaceId, activeType.value, config.model_config_id);
-    toast.ok("已启用该配置");
+    if (activeType.value === "EMBEDDING") {
+      // Embedding 不允许直接激活：走「重建并切换」，完成后新配置才生效。
+      if (!embeddingKbId.value) {
+        toast.info("请先选择要重建的知识库");
+        return;
+      }
+      const plan = await api.switchEmbedding(
+        auth.workspaceId,
+        config.model_config_id,
+        embeddingKbId.value,
+      );
+      rebuildPlan.value = plan;
+      toast.ok("已发起重建；完成后自动切换 Embedding 配置");
+    } else {
+      await api.activateModel(auth.workspaceId, activeType.value, config.model_config_id);
+      toast.ok("已启用该配置");
+    }
     await loadAll();
   } catch (err: any) {
-    toast.err(err?.message || "启用失败");
+    toast.err(
+      err?.code === "MODEL_MIGRATION_REQUIRED"
+        ? "已有索引使用旧配置：请使用「重建并切换」"
+        : err?.message || "启用失败",
+    );
   } finally {
     busyId.value = "";
   }
@@ -171,6 +227,61 @@ function statusClass(status: string) {
       </div>
     </div>
 
+    <section class="card panel" style="margin-bottom: 16px">
+      <div class="panel-title">
+        <span>当前生效配置（实际使用）</span>
+        <button class="btn sm ghost" @click="loadEffective"><Icon name="refresh" :size="13" /> 刷新</button>
+      </div>
+      <div class="grid" style="grid-template-columns: repeat(2, 1fr)">
+        <div v-for="item in effective.items" :key="item.model_type" class="list-item">
+          <div class="list-main">
+            <div>
+              <div class="list-title">
+                {{ item.model_type }}
+                <span class="badge" :class="item.ready ? 'ok' : 'danger'">
+                  {{ item.ready ? "可用" : "未配置" }}
+                </span>
+                <span v-if="item.source" class="badge info">{{ sourceLabel(item.source) }}</span>
+              </div>
+              <div class="list-sub">
+                {{ item.provider || "-" }} · {{ item.model_name || "-" }} · {{ item.endpoint || "-" }}
+              </div>
+              <div class="list-sub">
+                版本 {{ item.config_version ?? "-" }} · 探测
+                <span v-if="item.probe?.ok" style="color: var(--success)">通过</span>
+                <span v-else-if="item.probe" style="color: var(--danger)">失败</span>
+                <span v-else class="faint">未探测</span>
+              </div>
+              <div v-if="item.model_type === 'EMBEDDING'" class="list-sub">
+                索引一致性：
+                <span class="badge" :class="consistencyClass(item.index_consistency)">
+                  {{ item.index_consistency || "UNKNOWN" }}
+                </span>
+                <span v-if="item.index_consistency === 'MISMATCH'" style="color: var(--danger)">
+                  · 当前检索使用的 Embedding 与索引不一致，请重建
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div v-if="activeType === 'EMBEDDING'" class="row" style="margin-top: 10px">
+        <span class="hint">切换 Embedding 配置需选择要重建的知识库：</span>
+        <select v-model="embeddingKbId" class="select" style="width: 240px">
+          <option v-for="kb in kbs" :key="kb.kb_id" :value="kb.kb_id">{{ kb.name }}</option>
+        </select>
+      </div>
+      <div v-if="rebuildPlan" class="list-item" style="margin-top: 10px">
+        <div class="list-title">
+          重建计划 {{ rebuildPlan.plan_id?.slice(0, 12) }}…
+          <span class="badge" :class="rebuildPlan.status === 'READY' ? 'ok' : rebuildPlan.status === 'FAILED' ? 'danger' : 'warn'">
+            {{ rebuildPlan.status }}
+          </span>
+        </div>
+        <div v-if="rebuildPlan.error_reason" class="badge danger">{{ rebuildPlan.error_reason }}</div>
+      </div>
+    </section>
+
     <div class="toolbar">
       <button
         v-for="type in types"
@@ -219,7 +330,7 @@ function statusClass(status: string) {
               :disabled="busyId === config.model_config_id"
               @click="activate(config)"
             >
-              启用
+              {{ activeType === "EMBEDDING" ? "重建并切换" : "启用" }}
             </button>
             <button
               v-if="activeType === 'CHAT' && config.status === 'ACTIVE'"

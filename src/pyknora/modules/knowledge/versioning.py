@@ -22,7 +22,7 @@ from pyknora.contracts.common import Ack
 from pyknora.contracts.enums import VersionStatus, VersionVerdict
 from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.knowledge import VersionDecision, VersionRef
-from pyknora.modules.knowledge.models import Document, DocumentVersion
+from pyknora.modules.knowledge.models import Document, DocumentVersion, KnowledgeBase
 from pyknora.shared.web.errors import not_found
 
 
@@ -34,8 +34,8 @@ def _executor(tx: Any) -> Any:
 class KnowledgeVersionJudge:
     """实现 ``VersionJudgePort``：同内容去重、变更生新版、无命中新建。
 
-    同一文档按「上传者 + 知识库 + 文件名」识别：不同用户上传同名文件互不干扰，
-    管理员上传的文档归管理员自己，不会变成别人文档的新版本。
+    同一文档按「**知识库归属人** + 知识库 + 文件名」识别：文档归属人等于库归属人，
+    管理员上传到用户库时命中的是用户已有文档，从而生成用户的新版本。
     """
 
     async def judge_version(
@@ -47,10 +47,15 @@ class KnowledgeVersionJudge:
         tx: object,
     ) -> VersionDecision:
         exe = _executor(tx)
+        kb = await exe.get(KnowledgeBase, kb_id)
+        if kb is not None and kb.workspace_id != ctx.workspace_id:
+            raise not_found("知识库不存在。")
+        # 真实上传路径已由 authz 保证知识库存在；直接调用（单测/脚本）时按上传人归属。
+        owner_user_id = (kb.owner_user_id if kb is not None else None) or ctx.actor_id
         doc_stmt = select(Document.document_id, Document.active_version_id).where(
             Document.workspace_id == ctx.workspace_id,
             Document.kb_id == kb_id,
-            Document.owner_user_id == ctx.actor_id,
+            Document.owner_user_id == owner_user_id,
             Document.title == document_name,
             Document.deleted_at.is_(None),
         )

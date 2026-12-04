@@ -122,11 +122,13 @@ class ChunkStore:
         ref: VersionRef,
         chunks: list[TextChunk],
         parsed: ParsedContent,
+        generation_id: uuid.UUID | None = None,
     ) -> list[ChunkRecord]:
-        """整版覆盖写入：先删该版本旧切片，再批量插入本次结果。
+        """整版覆盖写入：先删该版本**该代次**旧切片，再批量插入本次结果。
 
         「先删后插」比 upsert 简单且结果确定：切片数变少时（例如文档被改短）不会
-        残留上一轮的尾巴。全程使用调用方 tx，不 commit。
+        残留上一轮的尾巴。写入范围按代次隔离，重建不会删掉旧代次正文。
+        全程使用调用方 tx，不 commit。
         """
         records: list[ChunkRecord] = []
         rows: list[dict[str, Any]] = []
@@ -134,7 +136,7 @@ class ChunkStore:
 
         for chunk in chunks:
             # chunk_id 复用 to_source_ref 的推导，保证与索引里的 chunk_id 完全一致。
-            chunk_id = to_source_ref(ref, chunk).chunk_id
+            chunk_id = to_source_ref(ref, chunk, generation_id).chunk_id
             offset = locate_offset(parsed, chunk, cursor)
             cursor = offset + len(chunk.text)
             locator = build_locator(parsed, chunk, offset)
@@ -146,6 +148,7 @@ class ChunkStore:
                     "kb_id": ref.kb_id,
                     "document_id": ref.document_id,
                     "version_id": ref.version_id,
+                    "generation_id": generation_id,
                     "chunk_no": chunk.chunk_no,
                     "text": chunk.text,
                     "locator": locator.model_dump(mode="json"),
@@ -155,17 +158,27 @@ class ChunkStore:
             )
 
         # 无论本轮是否有切片都要先清旧数据：空文档重传时也要把上一轮正文清掉。
-        await tx.execute(delete(DocumentChunk).where(DocumentChunk.version_id == ref.version_id))
+        scope = [DocumentChunk.version_id == ref.version_id]
+        if generation_id is not None:
+            scope.append(DocumentChunk.generation_id == generation_id)
+        await tx.execute(delete(DocumentChunk).where(*scope))
         if rows:
             # 传 list[dict] 时 SQLAlchemy 走 executemany，一次往返写完整版。
             await tx.execute(insert(DocumentChunk), rows)
         return records
 
-    async def read_chunk(self, workspace_id: uuid.UUID, chunk_id: uuid.UUID) -> ChunkRecord | None:
-        """按 chunk_id 读单条正文；跨工作区一律当不存在（不泄露其他租户的数据）。"""
+    async def read_chunk(
+        self,
+        workspace_id: uuid.UUID,
+        chunk_id: uuid.UUID,
+        version_id: uuid.UUID | None = None,
+    ) -> ChunkRecord | None:
+        """按 chunk_id 读单条正文；可附带版本校验，跨工作区/跨版本一律当不存在。"""
         async with self._session_factory() as db:
             row = await db.get(DocumentChunk, chunk_id)
         if row is None or row.workspace_id != workspace_id:
+            return None
+        if version_id is not None and row.version_id != version_id:
             return None
         try:
             locator = SourceLocator.model_validate(row.locator)
@@ -176,7 +189,10 @@ class ChunkStore:
         return ChunkRecord(chunk_id=row.chunk_id, text=row.text, locator=locator)
 
     async def read_chunk_text(
-        self, workspace_id: uuid.UUID, chunk_id: uuid.UUID
+        self,
+        workspace_id: uuid.UUID,
+        version_id: uuid.UUID,
+        chunk_id: uuid.UUID,
     ) -> tuple[str, SourceLocator] | None:
         """``ContentReaderAdapter(read_chunk=...)`` 直接可用的回调形状。
 
@@ -184,7 +200,7 @@ class ChunkStore:
         若它 import 了 ingestion 的类型，``lint-imports`` 的「模块互不导入」会挂。
         所以这里把记录拍平成 (正文, locator) 二元组，用 Python 内建类型跨越模块边界。
         """
-        record = await self.read_chunk(workspace_id, chunk_id)
+        record = await self.read_chunk(workspace_id, chunk_id, version_id)
         if record is None:
             return None
         return record.text, record.locator

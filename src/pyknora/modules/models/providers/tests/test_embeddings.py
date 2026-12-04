@@ -9,7 +9,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from pyknora.contracts.models import EmbeddingBatch, EmbeddingMigrationPlan
-from pyknora.modules.models.providers.embeddings import EmbeddingProvider
+from pyknora.modules.models.providers.embeddings import EmbeddingProvider, _batches
 
 
 class EmbeddingTests(IsolatedAsyncioTestCase):
@@ -68,6 +68,15 @@ class EmbeddingTests(IsolatedAsyncioTestCase):
         result = await self.provider.embed_texts(self.ctx, ["差旅"], plan)
         self.assertEqual(result.model_config_id, plan.to_config_id)
         self.get_runtime.assert_awaited_with(self.workspace_id, "EMBEDDING", plan)
+
+    def test_embedding_batches_respect_upstream_limits(self):
+        """单批不超过 10 条、6000 字符，且不丢条目、保持顺序。"""
+        texts = [f"{index:02d}-" + "字" * 800 for index in range(25)]
+        batches = _batches(texts)
+        self.assertEqual([item for batch in batches for item in batch], texts)
+        self.assertTrue(all(len(batch) <= 10 for batch in batches))
+        self.assertTrue(all(sum(len(item) for item in batch) <= 6000 for batch in batches))
+        self.assertGreater(len(batches), 1)
 
     def test_batch_rejects_wrong_dimension(self):
         with self.assertRaises(ValidationError):

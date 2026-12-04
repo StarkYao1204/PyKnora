@@ -56,6 +56,12 @@ async def _run_embedding_migration(container: Container, job: JobPayloadV1) -> J
     return JobExecution(status=outcome.status, reason=outcome.reason)
 
 
+async def _run_index_rebuild(container: Container, job: JobPayloadV1) -> JobExecution:
+    """索引期参数重建：状态与进度由重建服务写入计划表。"""
+    outcome = await container.index_rebuild.run(job)
+    return JobExecution(status=outcome.status, reason=outcome.reason)
+
+
 Executor = Callable[[Container, JobPayloadV1], Awaitable[JobExecution]]
 
 # 任务类型 → 执行器。新增任务类型：JobType 追加枚举、JobPayloadV1 追加校验、这里追加分发。
@@ -64,6 +70,7 @@ _EXECUTORS: dict[JobType, Executor] = {
     JobType.CLEANUP_DOCUMENT: _run_through_ingestion,
     JobType.CLEANUP_KB: _run_through_ingestion,
     JobType.MIGRATE_EMBEDDING: _run_embedding_migration,
+    JobType.REBUILD_INDEX: _run_index_rebuild,
 }
 
 

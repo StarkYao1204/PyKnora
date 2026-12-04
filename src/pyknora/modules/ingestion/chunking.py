@@ -19,16 +19,13 @@ chunk_id 不在这层算：TextChunk 契约只有 chunk_no，映射成 SourceRef
 from __future__ import annotations
 
 import re
-import uuid
-from uuid import uuid5
+from uuid import UUID
 
 from pyknora.contracts.identity import AuthContext
-from pyknora.contracts.ingestion import Chunker, ChunkPolicy, ParsedContent, TextChunk
+from pyknora.contracts.ingestion import Chunker, ChunkPolicy, ParsedContent, TextChunk, chunk_id_for
 from pyknora.contracts.knowledge import SourceRef, VersionRef
 
 from .parsing import headings_of
-
-NS = uuid.UUID("9c4f2a1e-7b3d-4f60-9a2c-1d5e8f7b6a43")
 
 _PUNCT_ONLY = re.compile(r"^\W+$")
 # 超长行按字符切时优先断在这些句末标点之后。
@@ -67,10 +64,10 @@ def _split_long_line(line: str, max_chars: int, overlap: int) -> list[str]:
     return pieces
 
 
-def _units(lines: list[str], policy: ChunkPolicy) -> list[Unit]:
-    """有效行 → 切片最小单位；启用字符预算时，超长行先按字符切开。"""
+def _units_from_pairs(pairs: list[tuple[int, str]], policy: ChunkPolicy) -> list[Unit]:
+    """(原行号, 行文本) → 切片最小单位；启用字符预算时，超长行先按字符切开。"""
     units: list[Unit] = []
-    for number, line in enumerate(lines, start=1):
+    for number, line in pairs:
         if not _meaningful(line):
             continue
         budget = policy.max_chars
@@ -79,6 +76,11 @@ def _units(lines: list[str], policy: ChunkPolicy) -> list[Unit]:
         else:
             units.append((number, line))
     return units
+
+
+def _units(lines: list[str], policy: ChunkPolicy) -> list[Unit]:
+    """有效行 → 切片最小单位（按全文行号编号）。"""
+    return _units_from_pairs(list(enumerate(lines, start=1)), policy)
 
 
 def _pack(units: list[Unit], policy: ChunkPolicy) -> list[list[Unit]]:
@@ -139,31 +141,32 @@ class TextChunker(Chunker):
             return self._by_lines(parsed.text, policy)
 
         out: list[TextChunk] = []
-        headings: list[str] = []
-        for idx, (mark_line, level, title) in enumerate(marks):
-            headings = headings[: level - 1] + [title]
-            section_end = marks[idx + 1][0] - 1 if idx + 1 < len(marks) else len(lines)
-            # 段内正文：从标题下一行到本段结束，保留原行号
-            body = [
-                (no, line)
-                for no, line in enumerate(lines, start=1)
-                if mark_line < no <= section_end
-            ]
-            units = _units([line for _, line in body], policy)
-            # _units 里的行号是段内下标，换回全文行号。
-            numbers = [no for no, _ in body]
-            units = [(numbers[index - 1], text) for index, text in units]
-            for window in _pack(units, policy):
+
+        def emit(pairs: list[tuple[int, str]], section_path: list[str], anchor: str) -> None:
+            for window in _pack(_units_from_pairs(pairs, policy), policy):
                 out.append(
                     TextChunk(
                         chunk_no=len(out),
                         text="\n".join(text for _, text in window),
                         line_start=window[0][0],
                         line_end=window[-1][0],
-                        section_path=list(headings),
-                        anchor=title,
+                        section_path=list(section_path),
+                        anchor=anchor,
                     )
                 )
+
+        # 首个标题之前的引言也是正文：单独成「前言」切片，不能丢。
+        first_mark = marks[0][0]
+        preamble = [(no, lines[no - 1]) for no in range(1, first_mark)]
+        emit(preamble, ["前言"], "前言")
+
+        headings: list[str] = []
+        for idx, (mark_line, level, title) in enumerate(marks):
+            headings = headings[: level - 1] + [title]
+            section_end = marks[idx + 1][0] - 1 if idx + 1 < len(marks) else len(lines)
+            # 标题行本身纳入切片正文，关键词检索才能命中标题。
+            body = [(no, lines[no - 1]) for no in range(mark_line, section_end + 1)]
+            emit(body, headings, title)
         return out
 
 
@@ -176,11 +179,16 @@ def _to_chunk(window: list[Unit], chunk_no: int) -> TextChunk:
     )
 
 
-def to_source_ref(ref: VersionRef, chunk: TextChunk) -> SourceRef:
-    """把 TextChunk 映射成 SourceRef；chunk_id 用 uuid5 稳定推导。"""
+def to_source_ref(
+    ref: VersionRef, chunk: TextChunk, generation_id: UUID | None = None
+) -> SourceRef:
+    """把 TextChunk 映射成 SourceRef；chunk_id 用 uuid5 稳定推导。
+
+    切片按索引代次隔离：给了 generation_id 时 chunk_id 由「代次 + 版本 + 序号」
+    推导，重建产生的新代次不会覆盖旧代次正文与引用。
+    """
     return SourceRef(
-        **ref.model_dump(),
-        chunk_id=uuid5(NS, f"{ref.version_id}:{chunk.chunk_no}"),
+        **ref.model_dump(), chunk_id=chunk_id_for(generation_id, ref.version_id, chunk.chunk_no)
     )
 
 

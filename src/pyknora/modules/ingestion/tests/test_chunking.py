@@ -8,9 +8,9 @@ from pydantic import ValidationError
 
 from pyknora.contracts.enums import ActorType, SourceType
 from pyknora.contracts.identity import AuthContext
-from pyknora.contracts.ingestion import ChunkPolicy, ParsedContent
+from pyknora.contracts.ingestion import CHUNK_ID_NAMESPACE, ChunkPolicy, ParsedContent
 from pyknora.contracts.knowledge import VersionRef
-from pyknora.modules.ingestion.chunking import NS, TextChunker, to_source_ref
+from pyknora.modules.ingestion.chunking import TextChunker, to_source_ref
 
 FIXTURES = Path(__file__).resolve().parents[5] / "test-fixtures" / "documents"
 
@@ -44,6 +44,26 @@ async def test_chunk_lines_is_stable(ctx: AuthContext) -> None:
     assert first == second
     assert [c.chunk_no for c in first] == list(range(len(first)))
     assert all(c.line_end >= c.line_start for c in first)
+
+
+@pytest.mark.asyncio
+async def test_markdown_preamble_and_heading_lines_are_in_chunks(ctx: AuthContext) -> None:
+    """首个标题前的引言与标题行本身都必须进入切片正文，否则检索会丢内容。"""
+    text = "这是前言第一行\n这是前言第二行\n# 总则\n第一条 适用范围。\n## 细则\n第二条 执行细节。"
+    parsed = ParsedContent(
+        text=text, source_type=SourceType.FILE, line_count=len(text.splitlines())
+    )
+    policy = ChunkPolicy(chunk_size=20, chunk_overlap=0, strategy="SECTION", max_chars=0)
+
+    chunks = await TextChunker().chunk(ctx, parsed, policy)
+    combined = "\n".join(chunk.text for chunk in chunks)
+
+    assert "这是前言第一行" in combined
+    assert "# 总则" in combined
+    assert "第一条 适用范围。" in combined
+    assert chunks[0].section_path == ["前言"]
+    assert any(chunk.section_path == ["总则"] and "# 总则" in chunk.text for chunk in chunks)
+    assert [chunk.chunk_no for chunk in chunks] == list(range(len(chunks)))
 
 
 @pytest.mark.asyncio
@@ -100,7 +120,7 @@ def test_to_source_ref_is_stable(ref: VersionRef, ctx: AuthContext) -> None:
 
 
 def test_namespace_is_fixed() -> None:
-    assert NS == UUID("9c4f2a1e-7b3d-4f60-9a2c-1d5e8f7b6a43")
+    assert CHUNK_ID_NAMESPACE == UUID("9c4f2a1e-7b3d-4f60-9a2c-1d5e8f7b6a43")
 
 
 def _ctx() -> AuthContext:

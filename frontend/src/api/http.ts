@@ -132,6 +132,7 @@ export async function uploadFile<T = any>(path: string, form: FormData): Promise
 
 export type SseHandlers = {
   onMeta?: (data: any) => void;
+  onStage?: (data: any) => void;
   onDelta?: (text: string) => void;
   onCitations?: (items: any[]) => void;
   onDone?: (data: any) => void;
@@ -196,6 +197,7 @@ function handleFrame(frame: string, handlers: SseHandlers) {
     return;
   }
   if (event === "meta") handlers.onMeta?.(data);
+  else if (event === "stage") handlers.onStage?.(data);
   else if (event === "delta") handlers.onDelta?.(String(data.text || ""));
   else if (event === "citations") handlers.onCitations?.(data.items || []);
   else if (event === "done") handlers.onDone?.(data);

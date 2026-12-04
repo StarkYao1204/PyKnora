@@ -1,8 +1,17 @@
 """TXT / MD 切片：把全文变成带原文锚点的 TextChunk（Chunker 的 A 线实现）。
 
 两种策略：
-- LINES（TXT）：按行累积到 chunk_size 行，下一片从上一片尾部取 chunk_overlap 行重叠。
+- LINES（TXT）：把有效行依次装进切片。
 - SECTION（MD）：按标题分段，标题变化强制断片、不跨章节；段内再按 LINES 切。
+
+每片的大小由 ``ChunkPolicy`` 决定：
+- 行数上限 ``chunk_size`` 行，任何情况下都不超过；
+- 字符预算 ``max_chars``：按行累积到预算就断片。DOCX / HTML / PDF 抽出来的正文常常
+  「一段就是一行」，只按行数限制会让一整篇文档落进一个切片——问答时一条证据就是整篇文档，
+  既撑爆上下文，引用定位也失去意义。所以默认同时启用字符预算；
+- 超过预算的单行按字符切，优先在句末标点处断开；
+- 相邻切片之间保留一段重叠（行数口径 ``chunk_overlap``，或字符口径 ``max_chars // 8``），
+  避免答案恰好落在切口上。
 
 chunk_id 不在这层算：TextChunk 契约只有 chunk_no，映射成 SourceRef 时才用 uuid5 稳定推导。
 """
@@ -22,15 +31,93 @@ from .parsing import headings_of
 NS = uuid.UUID("9c4f2a1e-7b3d-4f60-9a2c-1d5e8f7b6a43")
 
 _PUNCT_ONLY = re.compile(r"^\W+$")
+# 超长行按字符切时优先断在这些句末标点之后。
+_SENTENCE_ENDS = "。！？；!?;"
 
 
 def _meaningful(text: str) -> bool:
-    """跳过空行与纯标点行；中文也按 \u4e00-\u9fff 计入有效字符。"""
+    """跳过空行与纯标点行；中文也按 \\u4e00-\\u9fff 计入有效字符。"""
     return bool(text.strip()) and _PUNCT_ONLY.fullmatch(text.strip()) is None
 
 
+Unit = tuple[int, str]
+"""切片的最小单位：(原行号, 文本片段)。一行可能被切成多个片段，它们共用同一个行号。"""
+
+
+def _split_long_line(line: str, max_chars: int, overlap: int) -> list[str]:
+    """把超过字符预算的一行切成若干片段：每段不超过预算，优先在句末标点处断开。
+
+    切完一段后从「段尾往前 overlap 个字符」处开始下一段，保证相邻片段有重叠；
+    ``overlap`` 必须小于 ``max_chars``，否则起点无法前进。
+    """
+    pieces: list[str] = []
+    start = 0
+    while start < len(line):
+        end = min(start + max_chars, len(line))
+        if end < len(line):
+            # 只在预算的后半段里找标点，避免切出过短的片段。
+            window_start = start + max_chars // 2
+            cut = max(line.rfind(mark, window_start, end) for mark in _SENTENCE_ENDS)
+            if cut >= window_start:
+                end = cut + 1
+        pieces.append(line[start:end])
+        if end >= len(line):
+            break
+        start = max(end - overlap, start + 1)
+    return pieces
+
+
+def _units(lines: list[str], policy: ChunkPolicy) -> list[Unit]:
+    """有效行 → 切片最小单位；启用字符预算时，超长行先按字符切开。"""
+    units: list[Unit] = []
+    for number, line in enumerate(lines, start=1):
+        if not _meaningful(line):
+            continue
+        budget = policy.max_chars
+        if budget > 0 and len(line) > budget:
+            units.extend((number, piece) for piece in _split_long_line(line, budget, budget // 8))
+        else:
+            units.append((number, line))
+    return units
+
+
+def _pack(units: list[Unit], policy: ChunkPolicy) -> list[list[Unit]]:
+    """把最小单位依次装进切片：不超过行数上限；启用字符预算时累积到预算即断片。"""
+    budget = policy.max_chars
+    overlap_chars = budget // 8 if budget > 0 else 0
+    packed: list[list[Unit]] = []
+    start = 0
+    while start < len(units):
+        size = 0
+        end = start
+        while end < len(units) and end - start < policy.chunk_size:
+            addition = len(units[end][1]) + (1 if end > start else 0)  # 1 是行间换行
+            if end > start and budget > 0 and size + addition > budget:
+                break
+            size += addition
+            end += 1
+        packed.append(units[start:end])
+        if end == len(units):
+            break
+        if budget > 0:
+            # 字符口径的重叠：从本片尾部往前收，收满 overlap 个字符为止。
+            # 至少前进一个单位，否则单片只有一个超长单位时会原地打转。
+            next_start = end - 1
+            carried = len(units[next_start][1])
+            while (
+                next_start - 1 > start
+                and carried + len(units[next_start - 1][1]) + 1 <= overlap_chars
+            ):
+                next_start -= 1
+                carried += len(units[next_start][1]) + 1
+        else:
+            next_start = end - policy.chunk_overlap
+        start = max(next_start, start + 1)
+    return packed
+
+
 class TextChunker(Chunker):
-    """按 ChunkPolicy 切片；chunk_size / chunk_overlap 的单位是行。"""
+    """按 ChunkPolicy 切片；行数与字符预算任一到达即断片。"""
 
     async def chunk(
         self, ctx: AuthContext, parsed: ParsedContent, policy: ChunkPolicy
@@ -40,32 +127,10 @@ class TextChunker(Chunker):
         return self._by_lines(parsed.text, policy)
 
     def _by_lines(self, text: str, policy: ChunkPolicy) -> list[TextChunk]:
-        lines = text.splitlines()
-        # 只保留有效行，但保留原行号：[(行号, 内容)]
-        kept = [(no, line) for no, line in enumerate(lines, start=1) if _meaningful(line)]
-        if not kept:
-            return []
-
-        out: list[TextChunk] = []
-        start = 0
-        chunk_no = 0
-        while start < len(kept):
-            end = min(start + policy.chunk_size, len(kept))
-            window = kept[start:end]
-            out.append(
-                TextChunk(
-                    chunk_no=chunk_no,
-                    text="\n".join(line for _, line in window),
-                    line_start=window[0][0],
-                    line_end=window[-1][0],
-                )
-            )
-            chunk_no += 1
-            if end == len(kept):
-                break
-            start = end - policy.chunk_overlap
-
-        return out
+        return [
+            _to_chunk(window, chunk_no)
+            for chunk_no, window in enumerate(_pack(_units(text.splitlines(), policy), policy))
+        ]
 
     def _by_section(self, parsed: ParsedContent, policy: ChunkPolicy) -> list[TextChunk]:
         lines = parsed.text.splitlines()
@@ -74,9 +139,7 @@ class TextChunker(Chunker):
             return self._by_lines(parsed.text, policy)
 
         out: list[TextChunk] = []
-        chunk_no = 0
         headings: list[str] = []
-
         for idx, (mark_line, level, title) in enumerate(marks):
             headings = headings[: level - 1] + [title]
             section_end = marks[idx + 1][0] - 1 if idx + 1 < len(marks) else len(lines)
@@ -84,30 +147,33 @@ class TextChunker(Chunker):
             body = [
                 (no, line)
                 for no, line in enumerate(lines, start=1)
-                if mark_line < no <= section_end and _meaningful(line)
+                if mark_line < no <= section_end
             ]
-            if not body:
-                continue
-            start = 0
-            while start < len(body):
-                end = min(start + policy.chunk_size, len(body))
-                window = body[start:end]
+            units = _units([line for _, line in body], policy)
+            # _units 里的行号是段内下标，换回全文行号。
+            numbers = [no for no, _ in body]
+            units = [(numbers[index - 1], text) for index, text in units]
+            for window in _pack(units, policy):
                 out.append(
                     TextChunk(
-                        chunk_no=chunk_no,
-                        text="\n".join(line for _, line in window),
+                        chunk_no=len(out),
+                        text="\n".join(text for _, text in window),
                         line_start=window[0][0],
                         line_end=window[-1][0],
                         section_path=list(headings),
                         anchor=title,
                     )
                 )
-                chunk_no += 1
-                if end == len(body):
-                    break
-                start = end - policy.chunk_overlap
-
         return out
+
+
+def _to_chunk(window: list[Unit], chunk_no: int) -> TextChunk:
+    return TextChunk(
+        chunk_no=chunk_no,
+        text="\n".join(text for _, text in window),
+        line_start=window[0][0],
+        line_end=window[-1][0],
+    )
 
 
 def to_source_ref(ref: VersionRef, chunk: TextChunk) -> SourceRef:
@@ -116,3 +182,19 @@ def to_source_ref(ref: VersionRef, chunk: TextChunk) -> SourceRef:
         **ref.model_dump(),
         chunk_id=uuid5(NS, f"{ref.version_id}:{chunk.chunk_no}"),
     )
+
+
+def chunk_policy_for(parsed: ParsedContent, policy: ChunkPolicy) -> ChunkPolicy:
+    """按正文结构校正切片策略。
+
+    PDF / DOCX 抽出来的文本没有 ``#`` 标题标记，若沿用 SECTION 策略，
+    ``_by_section`` 会在找不到 headings 时静默回落到 ``_by_lines``。
+    这里显式改成 LINES，让行为可预期，也避免每次入库都在日志里留一次"回落"。
+
+    判定依据是「正文里有没有标题」而不是文件格式：``ParsedContent`` 里没有格式
+    字段（``source_type`` 只有 FILE / URL），标题存在与否是唯一可靠信号。
+    """
+    if policy.strategy == "SECTION" and not headings_of(parsed.text):
+        # ChunkPolicy 是 frozen 模型，必须用 model_copy 而不是直接赋值。
+        return policy.model_copy(update={"strategy": "LINES"})
+    return policy

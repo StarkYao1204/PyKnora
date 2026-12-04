@@ -11,7 +11,7 @@ P0 需要多线并行开发（平台/入库/问答/质量等模块），但团�
 ## 决策
 
 - 单一代码仓库、单一可部署单元（一个 wheel）。
-- API（FastAPI）与 Worker（Procrastinate）共用同一份代码，只换启动命令。
+- API（FastAPI）与 Worker（Celery，见 ADR-0005）共用同一份代码，只换启动命令。
 - 各模块在进程内以 Python 包隔离（`pyknora.modules.*`），模块间只经 `contracts/` 的 Protocol 交互。
 - 不为每个域拆独立 `pyproject.toml`；未来确有独立部署需求再升级为 uv workspace 包。
 
@@ -27,7 +27,7 @@ P0 需要多线并行开发（平台/入库/问答/质量等模块），但团�
 
 - 正面：并行开发冲突可控；单测可用 Fake 隔离；部署简单。
 - 代价：需要 `import-linter` 门禁与 CODEOWNERS 维持边界。
-- 同步项：`PROJECT_STRUCTURE.md` §2、`docs/architecture/overview.md`。
+- 同步项：`docs/DEVELOPMENT.md` §1。
 
 ## 复核
 

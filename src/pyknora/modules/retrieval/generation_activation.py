@@ -30,12 +30,18 @@ class GenerationActivationService:
         authz: AuthzPort,
         validation: GenerationValidationService,
         lock_active_scope: Callable[[AuthorizedScope, object], Awaitable[ActiveScope]],
+        switch_embedding: Callable[[UUID, UUID, object], Awaitable[None]] | None = None,
     ) -> None:
-        """发布方通过 lock_active_scope 在同一事务内保护当前库的版本集合。"""
+        """发布方通过 lock_active_scope 在同一事务内保护当前库的版本集合。
+
+        ``switch_embedding(workspace_id, model_config_id, tx)`` 在换配置时与代次
+        切换同事务调用；未注入时保持旧行为（拒绝跨配置切换）。
+        """
         self._connection_for = connection_for
         self._authz = authz
         self._validation = validation
         self._lock_active_scope = lock_active_scope
+        self._switch_embedding = switch_embedding
 
     async def activate(
         self, ctx: AuthContext, kb_id: UUID, generation_id: UUID, tx: object
@@ -123,10 +129,11 @@ class GenerationActivationService:
                 )
                 if locked is None or GenerationView.model_validate(locked) != proposed:
                     raise invalid_state("候选索引代次已变化，请重新校验。")
-                if (
+                config_changed = (
                     previous.config_fingerprint.embedding_config_id
                     != proposed.config_fingerprint.embedding_config_id
-                ):
+                )
+                if config_changed and self._switch_embedding is None:
                     raise invalid_state("更换 Embedding 配置时需要先接入模型配置的同步切换。")
                 report = await self._validation.report_while_locked(
                     conn, prepared, restoring=restoring
@@ -134,6 +141,13 @@ class GenerationActivationService:
                 if not report.passed:
                     action = "回滚" if restoring else "激活"
                     raise invalid_state(f"索引代次对当前生效版本的校验未通过，无法{action}。")
+                if config_changed:
+                    # 与代次切换同事务：任一步失败整体回滚，不会出现「代次切了配置没切」。
+                    await self._switch_embedding(
+                        ctx.workspace_id,
+                        proposed.config_fingerprint.embedding_config_id,
+                        conn,
+                    )
 
                 await conn.execute(
                     update(IndexGeneration)

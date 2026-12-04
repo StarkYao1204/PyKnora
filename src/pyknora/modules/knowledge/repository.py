@@ -1,7 +1,7 @@
-"""knowledge_bases 读写。
+"""knowledge_bases / documents / document_versions / sources 读写。
 
-仓储层只做数据访问：不校验权限（由上层 service 经 AuthzPort 完成）、
-不控制事务边界（session 由调用方注入）。同工作区名称唯一由数据库唯一约束兜底，
+仓储层只做数据访问：不校验权限（由上层 service 经 AuthzPort 与归属过滤完成）、
+不控制事务边界（session 由调用方注入）。唯一性由数据库约束兜底，
 重复插入会抛 IntegrityError，由 service 捕获后映射为 409。
 """
 
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pyknora.modules.knowledge.models import Document, DocumentVersion, KnowledgeBase, Source
@@ -65,13 +65,29 @@ class DocumentRepository:
         """按主键取逻辑文档；不存在返回 None。"""
         return await db.get(Document, document_id)
 
-    async def get_active_by_title(
-        self, db: AsyncSession, kb_id: uuid.UUID, title: str
+    async def lock(
+        self, db: AsyncSession, workspace_id: uuid.UUID, document_id: uuid.UUID
     ) -> Document | None:
-        """同库同标题未删除文档，用于文档级同名去重/定位。"""
+        """取未删除的文档并锁住该行，用于串行化同一文档的版本登记。"""
+        result = await db.execute(
+            select(Document)
+            .where(
+                Document.document_id == document_id,
+                Document.workspace_id == workspace_id,
+                Document.deleted_at.is_(None),
+            )
+            .with_for_update()
+        )
+        return result.scalar_one_or_none()
+
+    async def get_active_by_title(
+        self, db: AsyncSession, kb_id: uuid.UUID, owner_user_id: uuid.UUID, title: str
+    ) -> Document | None:
+        """同库、同归属人、同文件名的未删除文档（同名文档互不干扰，所以归属人参与识别）。"""
         result = await db.execute(
             select(Document).where(
                 Document.kb_id == kb_id,
+                Document.owner_user_id == owner_user_id,
                 Document.title == title,
                 Document.deleted_at.is_(None),
             )
@@ -84,13 +100,14 @@ class DocumentRepository:
         await db.flush()
         return doc
 
-    async def list_active(self, db: AsyncSession, kb_id: uuid.UUID) -> list[Document]:
-        """列出知识库内所有未删除文档（第一阶段全量返回）。"""
-        result = await db.execute(
-            select(Document)
-            .where(Document.kb_id == kb_id, Document.deleted_at.is_(None))
-            .order_by(Document.created_at.desc())
-        )
+    async def list_active(
+        self, db: AsyncSession, kb_id: uuid.UUID, *, owner_user_id: uuid.UUID | None = None
+    ) -> list[Document]:
+        """列出知识库内所有未删除文档；给了归属人就只列该归属人的。"""
+        query = select(Document).where(Document.kb_id == kb_id, Document.deleted_at.is_(None))
+        if owner_user_id is not None:
+            query = query.where(Document.owner_user_id == owner_user_id)
+        result = await db.execute(query.order_by(Document.created_at.desc()))
         return list(result.scalars().all())
 
 
@@ -113,6 +130,15 @@ class VersionRepository:
         )
         return result.scalar_one_or_none()
 
+    async def next_version_no(self, db: AsyncSession, document_id: uuid.UUID) -> int:
+        """该文档的下一个版本号 = 当前最大版本号 + 1。调用方须已锁住文档行。"""
+        current = await db.scalar(
+            select(func.max(DocumentVersion.version_no)).where(
+                DocumentVersion.document_id == document_id
+            )
+        )
+        return int(current or 0) + 1
+
     async def list_by_document(
         self, db: AsyncSession, document_id: uuid.UUID
     ) -> list[DocumentVersion]:
@@ -132,7 +158,7 @@ class VersionRepository:
 
 
 class SourceRepository:
-    """sources 表读写；第一阶段只做写入（来源记录随版本登记），查询留待检索/引用阶段。"""
+    """sources 表写入；来源记录随版本登记，查询由引用读取走 document_chunks。"""
 
     async def add(self, db: AsyncSession, source: Source) -> Source:
         """新增来源追溯记录并 flush。"""

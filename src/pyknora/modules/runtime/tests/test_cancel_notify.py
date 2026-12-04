@@ -31,7 +31,7 @@ async def test_list_audit_requires_admin(service, seed) -> None:
     _, con, ws_id, _ = await seed()
     with pytest.raises(DomainError) as exc:
         await service.list_audit_events(
-            _ctx(con, ws_id, Role.CONTRIBUTOR), 20, None, None, None, None, None
+            _ctx(con, ws_id, Role.USER), 20, None, None, None, None, None
         )
     assert exc.value.code == "FORBIDDEN"
 

@@ -22,7 +22,6 @@ def test_metadata_contains_core_tables() -> None:
         "auth_sessions",
         "workspaces",
         "workspace_members",
-        "kb_access",
         "model_configs",
         "runs",
         "audit_events",

@@ -50,38 +50,63 @@ from pyknora.devtools.seeds import load_tenant_seed_dataset, seed_into_fake_auth
 
 
 @pytest.mark.asyncio
-async def test_authz_cross_tenant_roles_and_immediate_revocation() -> None:
+async def test_authz_single_membership_roles_and_immediate_disable() -> None:
     dataset = load_tenant_seed_dataset()
     authz = FakeAuthzPort()
     seed_into_fake_authz(dataset, authz)
 
-    ws_a = dataset.workspace_by_key("tenant_a").workspace_id
-    ws_b = dataset.workspace_by_key("tenant_b").workspace_id
+    ws_a = dataset.workspace_by_key("workspace_a").workspace_id
+    ws_b = dataset.workspace_by_key("workspace_b").workspace_id
     kb_a = dataset.kb_by_key("kb_a_policies").kb_id
     kb_b = dataset.kb_by_key("kb_b_policies").kb_id
-    alice = dataset.user_by_key("alice_cross_role").user_id
+    alice = dataset.user_by_key("alice_admin_a").user_id
     carol = dataset.user_by_key("carol_user_a").user_id
 
-    # Same user is ADM in tenant A and USE in tenant B.
-    principal = AuthPrincipal(user_id=alice, auth_session_id=uuid4())
-    ctx_a = await authz.resolve(principal, ws_a, uuid4())
-    ctx_b = await authz.resolve(principal, ws_b, uuid4())
+    # One account belongs to exactly one workspace: Alice administers A, is nobody in B.
+    alice_principal = AuthPrincipal(user_id=alice, auth_session_id=uuid4())
+    ctx_a = await authz.resolve(alice_principal, ws_a, uuid4())
     assert ctx_a.role == Role.WORKSPACE_ADMIN
-    assert ctx_b.role == Role.KNOWLEDGE_USER
+    with pytest.raises(DomainError) as foreign_err:
+        await authz.resolve(alice_principal, ws_b, uuid4())
+    assert foreign_err.value.code == "FORBIDDEN" and foreign_err.value.status == 403
 
-    # Cross-tenant KB request fails whole batch with 403 FORBIDDEN.
+    # Admin holds MANAGE; a user holds READ and WRITE but never MANAGE.
+    carol_ctx = await authz.resolve(
+        AuthPrincipal(user_id=carol, auth_session_id=uuid4()), ws_a, uuid4()
+    )
+    assert carol_ctx.role == Role.USER
+    for action in (GrantLevel.READ, GrantLevel.WRITE):
+        assert (await authz.require_kbs(carol_ctx, [kb_a], action)).kb_ids == [kb_a]
+    with pytest.raises(DomainError) as manage_err:
+        await authz.require_kbs(carol_ctx, [kb_a], GrantLevel.MANAGE)
+    assert manage_err.value.code == "FORBIDDEN" and manage_err.value.status == 403
+    await authz.require_can_create_knowledge_base(ctx_a)
+    with pytest.raises(DomainError) as create_err:
+        await authz.require_can_create_knowledge_base(carol_ctx)
+    assert create_err.value.code == "FORBIDDEN"
+
+    # Another workspace's knowledge base is forbidden (403); an unknown one reads as missing (404).
     with pytest.raises(DomainError) as exc_info:
         await authz.require_kbs(ctx_a, [kb_a, kb_b], GrantLevel.READ)
     assert exc_info.value.code == "FORBIDDEN"
     assert exc_info.value.status == 403
+    with pytest.raises(DomainError) as unknown_err:
+        await authz.require_kbs(ctx_a, [uuid4()], GrantLevel.READ)
+    assert unknown_err.value.code == "NOT_FOUND"
+    assert unknown_err.value.status == 404
+    authz.unregister_kb(kb_a)
+    with pytest.raises(DomainError) as deleted_err:
+        await authz.require_kbs(ctx_a, [kb_a], GrantLevel.READ)
+    assert deleted_err.value.code == "NOT_FOUND"
+    authz.register_kb(ws_a, kb_a)
 
-    # Revoking Carol's grant takes effect immediately on recheck_actor.
-    scope = await authz.recheck_actor(ws_a, carol, [kb_a], GrantLevel.READ)
+    # Disabling Carol takes effect immediately on recheck_actor.
+    scope = await authz.recheck_actor(ws_a, carol, [kb_a], GrantLevel.WRITE)
     assert scope.kb_ids == [kb_a]
-    authz.revoke_grant(ws_a, kb_a, carol)
-    with pytest.raises(DomainError) as revoked_err:
-        await authz.recheck_actor(ws_a, carol, [kb_a], GrantLevel.READ)
-    assert revoked_err.value.code == "FORBIDDEN"
+    authz.set_member_enabled(ws_a, carol, enabled=False)
+    with pytest.raises(DomainError) as disabled_err:
+        await authz.recheck_actor(ws_a, carol, [kb_a], GrantLevel.WRITE)
+    assert disabled_err.value.code == "FORBIDDEN"
 
 
 @pytest.mark.asyncio
@@ -91,8 +116,8 @@ async def test_run_port_single_terminal_status_and_audit() -> None:
     dataset = load_tenant_seed_dataset()
     authz = FakeAuthzPort()
     seed_into_fake_authz(dataset, authz)
-    ws_a = dataset.workspace_by_key("tenant_a").workspace_id
-    alice = dataset.user_by_key("alice_cross_role").user_id
+    ws_a = dataset.workspace_by_key("workspace_a").workspace_id
+    alice = dataset.user_by_key("alice_admin_a").user_id
     ctx = await authz.resolve(AuthPrincipal(user_id=alice, auth_session_id=uuid4()), ws_a, uuid4())
 
     run = await runs.start(RunStartSpec(context=ctx, kind=RunKind.INGEST))
@@ -130,9 +155,9 @@ async def test_index_write_embedding_retrieval_and_migration_isolation() -> None
     dataset = load_tenant_seed_dataset()
     seed_into_fake_authz(dataset, authz)
 
-    ws_a = dataset.workspace_by_key("tenant_a").workspace_id
+    ws_a = dataset.workspace_by_key("workspace_a").workspace_id
     kb_a = dataset.kb_by_key("kb_a_policies").kb_id
-    bob = dataset.user_by_key("bob_contributor_a").user_id
+    bob = dataset.user_by_key("bob_user_a").user_id
 
     model_cfg = FakeModelConfigPort(fault_injector=faults)
     cfg_v1 = UUID("10000000-0000-4000-8000-000000000501")

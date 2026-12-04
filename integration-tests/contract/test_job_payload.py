@@ -74,13 +74,14 @@ def test_job_payload_v1_rejects_unknown_fields() -> None:
 
 
 def test_frozen_core_enums_match_contract_spec() -> None:
-    assert {r.value for r in Role} == {
-        "WORKSPACE_ADMIN",
-        "CONTRIBUTOR",
-        "KNOWLEDGE_USER",
-    }
+    assert {r.value for r in Role} == {"WORKSPACE_ADMIN", "USER"}
     assert {g.value for g in GrantLevel} == {"READ", "WRITE", "MANAGE"}
-    assert {m.value for m in ModelType} == {"CHAT", "EMBEDDING", "RERANK"}
+    assert {m.value for m in ModelType} == {
+        "CHAT",
+        "EMBEDDING",
+        "RERANK",
+        "VISION",
+    }
     assert {s.value for s in ModelConfigStatus} == {"DRAFT", "ACTIVE", "RETIRED"}
     assert {v.value for v in VersionStatus} == {"QUEUED", "PARSING", "READY", "FAILED"}
     assert {j.value for j in JobStatus} == {

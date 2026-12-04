@@ -11,7 +11,6 @@ from uuid import UUID, uuid4
 import httpx
 
 from pyknora.devtools.client.trace import TraceRecorder
-from pyknora.devtools.compat.enums import GrantLevel
 
 API_PREFIX = "/api/v1"
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -229,36 +228,6 @@ class PyKnoraTestClient:
         self, workspace_id: UUID, *, step: str = "workspaces.get"
     ) -> ApiCallResult:
         return await self.request("GET", f"{API_PREFIX}/workspaces/{workspace_id}", step=step)
-
-    async def grant_kb(
-        self,
-        workspace_id: UUID,
-        kb_id: UUID,
-        user_id: UUID,
-        level: GrantLevel,
-        *,
-        step: str = "grants.put",
-    ) -> ApiCallResult:
-        return await self.request(
-            "PUT",
-            f"{API_PREFIX}/workspaces/{workspace_id}/knowledge-bases/{kb_id}/grants/{user_id}",
-            json={"level": level.value},
-            step=step,
-        )
-
-    async def revoke_kb(
-        self,
-        workspace_id: UUID,
-        kb_id: UUID,
-        user_id: UUID,
-        *,
-        step: str = "grants.delete",
-    ) -> ApiCallResult:
-        return await self.request(
-            "DELETE",
-            f"{API_PREFIX}/workspaces/{workspace_id}/knowledge-bases/{kb_id}/grants/{user_id}",
-            step=step,
-        )
 
     # --- Knowledge (B) endpoints ---
 

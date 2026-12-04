@@ -1,4 +1,4 @@
-# Worker 镜像
+# Worker 镜像：与 API 同一份代码，只是启动命令不同。
 FROM python:3.13-slim
 
 ENV PYTHONUNBUFFERED=1 \
@@ -12,5 +12,6 @@ COPY src ./src
 # 安装依赖并安装本包本身（此前 -r 只装依赖，镜像里没有 pyknora，启动必失败）
 RUN uv pip install --system .
 
-# Worker 入口由 ingestion 模块开工时提供（见 src/pyknora/worker/README.md）
-CMD ["python", "-m", "pyknora.worker.app"]
+# pyknora worker = Celery 常驻消费（入库 / 清理 / 索引迁移 / 卡死巡检）。
+# 并发数与是否内置 beat 取自环境变量 WORKER_CONCURRENCY / WORKER_BEAT。
+CMD ["pyknora", "worker"]

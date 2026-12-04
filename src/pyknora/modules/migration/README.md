@@ -1,6 +1,18 @@
-# migration · M8 WeKnora 存量迁移
+# migration · M8 存量迁移（占位）
 
-> 对应系统架构 M8（存量知识库与文档迁移、用户与角色映射）。
+> 本目录是 **WeKnora 存量数据迁移**的占位，不在本轮 Bugfix 范围；
+> 「换 Embedding 配置的索引迁移」是另一件事，已在 `modules/retrieval/migration.py` 实现。
 
-**待开工。** 开工时在本目录内组织 plan / apply / verify 命令行入口：
-只读源端清单与差异报告、按映射键幂等导入、迁移后核对（计数、哈希、角色、抽样问答）。
+## 规划范围（后续轮次）
+
+- plan：只读源端清单与差异报告。
+- apply：按映射键幂等导入（用户/角色映射、知识库、文档与版本）。
+- verify：计数、哈希、角色与抽样问答核对。
+
+当前目录不提供命令入口，也没有被应用装配引用。
+
+## 测试
+
+```powershell
+uv run --frozen pytest src/pyknora/modules/migration
+```

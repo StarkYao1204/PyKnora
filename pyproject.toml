@@ -17,8 +17,9 @@ dependencies = [
     "asyncpg>=0.29",
     "alembic>=1.13",
     "pgvector>=0.3",
-    # 异步任务队列（worker / modules/ingestion）
-    "procrastinate>=2",
+    # 异步任务队列（worker / modules/ingestion）：Celery + Redis broker
+    "celery[redis]>=5.7.0",
+    "redis>=8.2.0",
     # HTTP 客户端与结构化日志（devtools / observability）
     "httpx>=0.27",
     "structlog>=24",
@@ -28,16 +29,17 @@ dependencies = [
     # 检索：中文分词（modules/retrieval）
     "jieba>=0.42",
     # 问答编排（modules/qa、modules/models/providers）
-    "langgraph>=0.2",
     "langchain>=0.3",
     "langchain-deepseek>=0.1",
     "langchain-core>=0.3",
+    "langchain-openai>=1.8.5",
     # 文档解析（modules/ingestion）
     "pypdfium2>=4",
     "python-docx>=1.1",
     "trafilatura>=1.12",
-    "langchain-postgres>=0.0.19",
-    "langchain-openai>=1.8.5",
+    # PDF 页渲染成图片，供 OCR / 多模态识别与模型探测使用
+    "pillow>=13.0.0",
+    "rapidocr>=3.0",
 ]
 
 [dependency-groups]
@@ -51,7 +53,7 @@ dev = [
 ]
 
 [project.scripts]
-pyknora = "pyknora:main"
+pyknora = "pyknora.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]

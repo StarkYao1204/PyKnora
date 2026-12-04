@@ -1,24 +1,27 @@
 # knowledge · M3 知识库与文档生命周期
 
-> 对应系统架构 M3 / PRD FR-003（知识库 CRUD、文档状态、覆盖更新、批量操作）。
+## 职责
 
-**待开工（B 线）。** 契约已于 M0 定稿：`contracts/knowledge.py`
-（VersionRef / SourceRef / SourceLocator、AttemptRef / JobPayloadV1、ActiveScope /
-SourceExcerpt / HighlightRange / VersionDecision；端口 ContentReader / ContentMaintenance /
-VersionJudgePort / PublishPort）。
+- 知识库 CRUD：建库/改库/删库仅管理员；同工作区名称唯一；删除需 `confirm=true`（非空时）。
+- 文档：普通用户只能看到自己上传的文档，管理员看全部；同名约束与版本号在事务内分配。
+- 版本：登记哈希、状态机（QUEUED / PARSING / READY / FAILED）、发布指针
+  `documents.active_version_id` 由入库流水线切换。
+- 删除：软删立即阻断检索与引用；`CLEANUP_DOCUMENT / CLEANUP_KB` 任务异步回收索引、切片与原件。
+- `content_reader.py`：检索与引用的生效范围、二次鉴权、`quote_hash` 复核、切片正文读取。
 
-开工时在本目录内按需建 `api.py / service.py / repository.py / models.py / tests/`
-（布局见 [docs/DEVELOPMENT.md](../../docs/DEVELOPMENT.md) §2）：
-知识库 CRUD 与同租户名称唯一、文档与版本状态机、同名覆盖、来源归档、发布指针
-（双索引就绪后切换 `active_version_id`）。
+## 对外
 
-## 表结构草案（M0，定稿落 models.py + 迁移 01xx 在 M1）
+- 契约：`contracts/knowledge.py`（`VersionRef` / `SourceRef` / `SourceLocator`、
+  `AttemptRef` / `JobPayloadV1`、`ActiveScope` / `SourceExcerpt`、`ContentReader` /
+  `ContentMaintenance` / `VersionJudgePort` / `PublishPort`）。
+- 路由：`/workspaces/{w}/knowledge-bases*`（CRUD、文档、版本、删除）。
+- 端口实现经 `app/container.py` 注入；本模块不 import 其他业务模块。
 
-> 跨模块只存 ID，不做外键（ADR-0003）。字段名为草案，最终以代码契约与迁移为准。
+## 测试
 
-| 表 | 关键列 | 约束 |
-| --- | --- | --- |
-| `knowledge_bases` | id, workspace_id, name, description, created_at | unique(workspace_id, name)；name 非空 |
-| `documents` | id, kb_id, workspace_id, name, active_version_id, deleted_at | active_version_id 指向当前生效版本；删除标记即时屏蔽 |
-| `document_versions` | id, document_id, version_no, content_sha256, status(VersionStatus), source_id, created_at | 同内容哈希去重；v1→v2 递增 |
-| `sources` | id, workspace_id, kb_id, document_id, version_id, source_type(SourceType), locator(JSON), content_sha256, imported_by, imported_at | 来源可追溯；locator 存原文锚点 |
+```powershell
+uv run --frozen pytest src/pyknora/modules/knowledge
+```
+
+真实 PG 的归属隔离与删除清理见 `integration-tests/scenarios/s02_ingest_pipeline/`、
+`s05_cleanup/`。

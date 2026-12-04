@@ -1,4 +1,13 @@
-"""Deterministic in-memory FakeAuthzPort aligned with AuthzPort protocol."""
+"""Deterministic in-memory FakeAuthzPort aligned with the two-role AuthzPort protocol.
+
+Mirrors ``modules/identity/adapters/authz.py``:
+- the workspace must exist and not be deleted, the member must exist and be enabled;
+- a knowledge base that exists in another workspace is forbidden (403);
+- a knowledge base that was never registered, or was unregistered, reads as not found (404);
+- WORKSPACE_ADMIN holds MANAGE, USER holds READ and WRITE, MANAGE is admin-only;
+- only admins may create knowledge bases.
+Library-level knowledge grants do not exist any more.
+"""
 
 from __future__ import annotations
 
@@ -11,13 +20,21 @@ from pyknora.devtools.compat.dtos import (
     AuthContext,
     AuthorizedScope,
     AuthPrincipal,
-    KbGrantView,
 )
 from pyknora.devtools.compat.enums import GRANT_ORDER, GrantLevel, Role
 from pyknora.devtools.compat.errors import DomainError
 from pyknora.devtools.fakes.faults import FaultInjector
 
 _RECHECK_NS = UUID("6b9f6e30-2a4f-4a7b-9e77-000000000001")
+
+
+def level_of(role: Role | None) -> GrantLevel | None:
+    """Same rule as the real adapter: admins MANAGE, users WRITE (which includes READ)."""
+    if role == Role.WORKSPACE_ADMIN:
+        return GrantLevel.MANAGE
+    if role == Role.USER:
+        return GrantLevel.WRITE
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,11 +44,11 @@ class MemberRecord:
     workspace_id: UUID
     user_id: UUID
     role: Role
-    can_create_kb: bool = False
+    enabled: bool = True
 
 
 class FakeAuthzPort:
-    """Deterministic Fake implementing AuthzPort with strict tenant & grant isolation."""
+    """Deterministic Fake implementing AuthzPort with strict tenant isolation."""
 
     def __init__(self, fault_injector: FaultInjector | None = None) -> None:
         self._faults = fault_injector or FaultInjector()
@@ -39,7 +56,9 @@ class FakeAuthzPort:
         self._deleted_workspaces: set[UUID] = set()
         self._members: dict[tuple[UUID, UUID], MemberRecord] = {}
         self._kb_owners: dict[UUID, UUID] = {}  # kb_id -> workspace_id
-        self._kb_grants: dict[tuple[UUID, UUID, UUID], GrantLevel] = {}
+        self._deleted_kbs: set[UUID] = set()
+
+    # ── fixture helpers ────────────────────────────────────────────────
 
     def register_workspace(self, workspace_id: UUID) -> None:
         self._workspaces.add(workspace_id)
@@ -51,63 +70,45 @@ class FakeAuthzPort:
     def register_kb(self, workspace_id: UUID, kb_id: UUID) -> None:
         self.register_workspace(workspace_id)
         self._kb_owners[kb_id] = workspace_id
+        self._deleted_kbs.discard(kb_id)
 
     def unregister_kb(self, kb_id: UUID) -> None:
+        """Knowledge base deleted or gone: later access reads as not found."""
         self._kb_owners.pop(kb_id, None)
-        keys = [k for k in self._kb_grants if k[1] == kb_id]
-        for k in keys:
-            del self._kb_grants[k]
+        self._deleted_kbs.add(kb_id)
 
-    def set_member(
-        self,
-        workspace_id: UUID,
-        user_id: UUID,
-        role: Role,
-        *,
-        can_create_kb: bool = False,
-    ) -> None:
+    def set_member(self, workspace_id: UUID, user_id: UUID, role: Role) -> None:
         self.register_workspace(workspace_id)
-        effective_create = role == Role.WORKSPACE_ADMIN or (
-            role == Role.CONTRIBUTOR and can_create_kb
-        )
         self._members[(workspace_id, user_id)] = MemberRecord(
-            workspace_id=workspace_id,
-            user_id=user_id,
-            role=role,
-            can_create_kb=effective_create,
+            workspace_id=workspace_id, user_id=user_id, role=role, enabled=True
         )
+
+    def set_member_enabled(self, workspace_id: UUID, user_id: UUID, *, enabled: bool) -> None:
+        key = (workspace_id, user_id)
+        if key in self._members:
+            self._members[key] = MemberRecord(
+                workspace_id=workspace_id,
+                user_id=user_id,
+                role=self._members[key].role,
+                enabled=enabled,
+            )
 
     def revoke_member(self, workspace_id: UUID, user_id: UUID) -> None:
-        self._members.pop((workspace_id, user_id), None)
-        keys = [k for k in self._kb_grants if k[0] == workspace_id and k[2] == user_id]
-        for k in keys:
-            del self._kb_grants[k]
-
-    def set_grant(
-        self,
-        workspace_id: UUID,
-        kb_id: UUID,
-        user_id: UUID,
-        level: GrantLevel,
-    ) -> None:
-        if (workspace_id, user_id) not in self._members:
-            raise DomainError("FORBIDDEN", "Member does not belong to workspace.")
-        if self._kb_owners.get(kb_id) != workspace_id:
-            raise DomainError("FORBIDDEN", "Knowledge base does not belong to workspace.")
-        self._kb_grants[(workspace_id, kb_id, user_id)] = level
-
-    def revoke_grant(self, workspace_id: UUID, kb_id: UUID, user_id: UUID) -> None:
-        self._kb_grants.pop((workspace_id, kb_id, user_id), None)
-
-    def list_workspace_grants(self, workspace_id: UUID, kb_id: UUID) -> list[KbGrantView]:
-        return [
-            KbGrantView(workspace_id=ws, kb_id=k, user_id=u, level=lvl)
-            for (ws, k, u), lvl in sorted(self._kb_grants.items())
-            if ws == workspace_id and k == kb_id
-        ]
+        """Removing a member disables the membership; it can be re-enabled later."""
+        self.set_member_enabled(workspace_id, user_id, enabled=False)
 
     def get_member(self, workspace_id: UUID, user_id: UUID) -> MemberRecord | None:
         return self._members.get((workspace_id, user_id))
+
+    # ── AuthzPort ──────────────────────────────────────────────────────
+
+    def _member(self, workspace_id: UUID, user_id: UUID) -> MemberRecord:
+        if workspace_id not in self._workspaces or workspace_id in self._deleted_workspaces:
+            raise DomainError("FORBIDDEN", "Access to workspace is forbidden.")
+        member = self._members.get((workspace_id, user_id))
+        if member is None or not member.enabled:
+            raise DomainError("FORBIDDEN", "Access to workspace is forbidden.")
+        return member
 
     async def resolve(
         self,
@@ -116,11 +117,7 @@ class FakeAuthzPort:
         request_id: UUID,
     ) -> AuthContext:
         self._faults.maybe_trigger("AuthzPort", "resolve")
-        if workspace_id not in self._workspaces or workspace_id in self._deleted_workspaces:
-            raise DomainError("FORBIDDEN", "Access to workspace is forbidden.")
-        member = self._members.get((workspace_id, principal.user_id))
-        if member is None:
-            raise DomainError("FORBIDDEN", "Access to workspace is forbidden.")
+        member = self._member(workspace_id, principal.user_id)
         return AuthContext(
             request_id=request_id,
             actor_type="USER",
@@ -138,33 +135,24 @@ class FakeAuthzPort:
     ) -> AuthorizedScope:
         self._faults.maybe_trigger("AuthzPort", "require_kbs")
         deduped = tuple(dict.fromkeys(kb_ids))
-        if not deduped:
-            raise DomainError("INVALID_REQUEST", "kb_ids must not be empty.")
-        if ctx.workspace_id not in self._workspaces or ctx.workspace_id in self._deleted_workspaces:
-            raise DomainError("FORBIDDEN", "Access to workspace is forbidden.")
-
         if ctx.actor_type == "SERVICE":
             for kb_id in deduped:
                 if self._kb_owners.get(kb_id) != ctx.workspace_id:
                     raise DomainError("FORBIDDEN", "Access to knowledge base is forbidden.")
             return AuthorizedScope(context=ctx, kb_ids=deduped, action=action)
 
-        member = self._members.get((ctx.workspace_id, ctx.actor_id))
-        if member is None:
-            raise DomainError("FORBIDDEN", "Access to workspace is forbidden.")
-
-        required_rank = GRANT_ORDER[action.value]
+        member = self._member(ctx.workspace_id, ctx.actor_id)
+        ctx = ctx.model_copy(update={"role": member.role})
         for kb_id in deduped:
-            if self._kb_owners.get(kb_id) != ctx.workspace_id:
+            owner = self._kb_owners.get(kb_id)
+            if owner is None or kb_id in self._deleted_kbs:
+                # Same rule as the real adapter: a missing knowledge base reads as not found.
+                raise DomainError("NOT_FOUND", "Knowledge base does not exist.")
+            if owner != ctx.workspace_id:
                 raise DomainError("FORBIDDEN", "Access to knowledge base is forbidden.")
-            if member.role == Role.WORKSPACE_ADMIN:
-                continue
-            if member.role == Role.KNOWLEDGE_USER and action != GrantLevel.READ:
-                raise DomainError("FORBIDDEN", "Insufficient role permissions.")
-            grant = self._kb_grants.get((ctx.workspace_id, kb_id, ctx.actor_id))
-            if grant is None or GRANT_ORDER[grant.value] < required_rank:
-                raise DomainError("FORBIDDEN", "Insufficient knowledge base grant.")
-
+        granted = level_of(member.role)
+        if granted is None or GRANT_ORDER[granted.value] < GRANT_ORDER[action.value]:
+            raise DomainError("FORBIDDEN", "Insufficient role permissions.")
         return AuthorizedScope(context=ctx, kb_ids=deduped, action=action)
 
     async def recheck_actor(
@@ -177,9 +165,7 @@ class FakeAuthzPort:
     ) -> AuthorizedScope:
         del tx
         self._faults.maybe_trigger("AuthzPort", "recheck_actor")
-        member = self._members.get((workspace_id, user_id))
-        if member is None or workspace_id in self._deleted_workspaces:
-            raise DomainError("FORBIDDEN", "Actor no longer holds access in workspace.")
+        member = self._member(workspace_id, user_id)
         recheck_ctx = AuthContext(
             request_id=uuid5(_RECHECK_NS, f"{workspace_id}:{user_id}:{action.value}"),
             actor_type="USER",
@@ -190,26 +176,6 @@ class FakeAuthzPort:
         )
         return await self.require_kbs(recheck_ctx, kb_ids, action)
 
-    async def grant_creator(
-        self,
-        ctx: AuthContext,
-        kb_id: UUID,
-        tx: Any = None,
-    ) -> KbGrantView:
-        del tx
-        self._faults.maybe_trigger("AuthzPort", "grant_creator")
-        member = self._members.get((ctx.workspace_id, ctx.actor_id))
-        if member is None or not member.can_create_kb:
-            raise DomainError("FORBIDDEN", "Actor is not allowed to create knowledge bases.")
-        self.register_kb(ctx.workspace_id, kb_id)
-        self._kb_grants[(ctx.workspace_id, kb_id, ctx.actor_id)] = GrantLevel.MANAGE
-        return KbGrantView(
-            workspace_id=ctx.workspace_id,
-            kb_id=kb_id,
-            user_id=ctx.actor_id,
-            level=GrantLevel.MANAGE,
-        )
-
     async def require_can_create_knowledge_base(
         self,
         ctx: AuthContext,
@@ -217,6 +183,6 @@ class FakeAuthzPort:
     ) -> None:
         del tx
         self._faults.maybe_trigger("AuthzPort", "require_can_create_knowledge_base")
-        member = self._members.get((ctx.workspace_id, ctx.actor_id))
-        if member is None or not member.can_create_kb:
+        member = self._member(ctx.workspace_id, ctx.actor_id)
+        if member.role != Role.WORKSPACE_ADMIN:
             raise DomainError("FORBIDDEN", "Actor is not allowed to create knowledge bases.")

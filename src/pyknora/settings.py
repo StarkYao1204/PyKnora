@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -24,18 +26,45 @@ class Settings(BaseSettings):
     csrf_cookie_name: str = "__Host-pyknora_csrf"
     master_key_version: int = 1
     master_key: str = ""
-    original_volume_path: str = "./var/originals"
+    # 建管理员验证码（部署级）：凭它注册时新建工作区并成为管理员。为空则关闭该接口。
+    admin_register_code: str = ""
+    # 注册接口限流：每个来源地址在窗口内最多提交的次数，超过后冷却。
+    register_rate_limit_max: int = 5
+    register_rate_limit_window_seconds: int = 300
+    register_rate_limit_cooldown_seconds: int = 300
     max_upload_bytes: int = 31_457_280
     url_import_allowlist: str = ""
     url_import_timeout_seconds: int = 15
     url_import_max_bytes: int = 5_242_880
-    ocr_endpoint: str = ""
-    ocr_model: str = ""
+    # 识别降级（S7）：OCR 用本地 RapidOCR（进程内单例），多模态（Vision）走
+    # OpenAI 兼容模型。阈值同时决定「要不要识别」与「识别够不够」。
+    # 离线联调 / 测试可把 OCR_BACKEND 设为 mock（返回确定性文本，不加载模型）。
+    ocr_backend: Literal["rapidocr", "mock", "disabled"] = "rapidocr"
+    ocr_min_valid_chars: int = 20
+    # OCR 平均置信度下限；0 = 不启用（只按有效字符数判断）。
+    ocr_min_confidence: float = 0.0
+    vision_provider: str = ""
     vision_endpoint: str = ""
+    vision_api_key: str = ""
     vision_model: str = ""
+    vision_timeout_ms: int = 60_000
     chat_timeout_ms: int = 60_000
     embedding_timeout_ms: int = 30_000
     rerank_timeout_ms: int = 30_000
+
+    # 异步任务队列：celery（生产 / 局域网演示）或 inline（测试 / 本地开发，投递即在进程内执行）。
+    # 显式配置，容器未接线时直接报错，不再静默退回内联。
+    ingest_queue: Literal["celery", "inline"] = "celery"
+    redis_url: str = "redis://localhost:6379/0"
+    worker_concurrency: int = 2
+    worker_beat: bool = True
+    job_max_attempts: int = 3
+    job_stuck_timeout_seconds: int = 600
+    job_sweep_interval_seconds: int = 300
+    # 自动重试的退避起始等待（秒），每次翻倍。
+    job_retry_base_delay_seconds: int = 30
+    # 单个任务的执行时限（秒）：超过即按超时判失败，提示拆分文档。
+    job_time_limit_seconds: int = 1800
 
     # 环境变量注入的默认模型配置（开箱即用；未配置时可由管理员在前端手动配置）
     chat_provider: str = ""
@@ -74,8 +103,9 @@ class Settings(BaseSettings):
     # 官方说明精排分数不可跨请求比较，绝对阈值只适合分数分布稳定的模型。
     retrieval_rerank_relative_floor: float = 0.0
 
-    run_max_steps: int = 8
     run_max_seconds: int = 120
+    # 单次问答的输出上限（token），作为模型参数下发，同时用于流式循环的字符近似保护
+    run_max_output_tokens: int = 2048
 
     @property
     def url_import_allowlist_items(self) -> list[str]:

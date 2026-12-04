@@ -1,49 +1,125 @@
-"""文档上传与入库 HTTP 路由（FR-S1-02 / FR-S1-03）。
+"""文档上传（异步受理）与任务状态查询。
 
-由 ``app/routers.py`` 自动发现并挂载在 ``/api/v1`` 下。
-支持在 Swagger UI 直接上传 TXT/MD 文件：
-1. ``AuthzPort.require_kbs(WRITE)`` 鉴权；
-2. 计算 SHA-256 并经 ``VersionJudgePort`` 判定 ``NEW / UNCHANGED / CHANGED``；
-3. ``UNCHANGED`` 直接幂等返回，不建新版、不重索引；
-4. ``NEW / CHANGED`` 登记版本与原文字节，触发 ``IngestionRuntime`` 执行解析/切片/嵌入/索引写入。
+链路：鉴权 → 后缀校验 → 分块读取（超限 413）→ 哈希 → 版本判定 →
+      登记文档/版本 → 落 blob+job（单事务）→ 投递队列 → 201。
+
+状态码：
+- 201：新任务已受理，正文解析在 Worker 里做，前端凭 job_id 轮询任务详情。
+- 200：幂等命中，内容与生效版本一致，不建任务（job_id 为 None，job_status 为 SKIPPED）。
+- 503：任务队列不可用（可重试）。任务已登记但没能入队，这里把它置为 FAILED，
+  不让它永远停在 QUEUED。
 """
 
 from __future__ import annotations
 
 import hashlib
 import uuid
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile, status
-from pydantic import BaseModel, ConfigDict
+from fastapi.responses import JSONResponse
+from sqlalchemy import func, update
 
-from pyknora.contracts.enums import GrantLevel, JobStatus, JobType, VersionStatus, VersionVerdict
-from pyknora.contracts.errors import DomainError
+from pyknora.contracts.enums import (
+    GrantLevel,
+    IngestStage,
+    JobStatus,
+    JobType,
+    VersionStatus,
+    VersionVerdict,
+)
+from pyknora.contracts.errors import DomainError, ErrorCode
 from pyknora.contracts.identity import AuthContext, AuthzPort
-from pyknora.contracts.knowledge import JobPayloadV1
-from pyknora.modules.ingestion.models import IngestJob, SourceBlob
+from pyknora.contracts.ingestion import JobStatusView, UploadAcceptedResponse
+from pyknora.contracts.knowledge import JobPayloadV1, VersionRef
+from pyknora.modules.ingestion.jobs import load_job
+from pyknora.modules.ingestion.models import IngestJob, JobAttempt, SourceBlob
+from pyknora.modules.ingestion.parsing import is_legacy_doc
+from pyknora.modules.ingestion.queue import resolve_queue
 from pyknora.shared.web.dependencies import current_context, get_authz, require_csrf
+from pyknora.shared.web.errors import not_found
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["ingestion"])
 
-_ALLOWED_SUFFIXES = (".txt", ".md")
+# 支持的文件后缀；与 parsing.detect_format 的嗅探结果互为兜底：
+# 后缀挡住明显的误传（.exe），嗅探挡住改名文件（.txt 里装 PDF）。
+_ALLOWED_SUFFIXES = (
+    ".txt",
+    ".md",
+    ".pdf",
+    ".docx",
+    ".html",
+    ".htm",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".bmp",
+    ".tif",
+    ".tiff",
+    ".webp",
+)
+
+# 分块读取大小：1MB。在「系统调用次数」与「单次内存峰值」之间取平衡，
+# 30MB 文件只需 30 次读，峰值内存 1MB 而不是 30MB。
+_READ_BLOCK = 1 << 20
 
 
-class UploadIngestResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+async def _read_limited(file: UploadFile, limit: int) -> bytes:
+    """分块读取并累计字节数，超限立即抛 413，不把超大文件读进内存。
 
-    verdict: str
-    document_id: uuid.UUID
-    version_id: uuid.UUID
-    content_sha256: str
-    job_status: str
-    indexed_chunks: int
-    reason: str | None = None
+    这是「30MB 限制前置」的核心：只要累计超过上限就中断，剩余内容根本不会被读。
+    """
+    blocks: list[bytes] = []
+    total = 0
+    while True:
+        block = await file.read(_READ_BLOCK)
+        if not block:
+            break
+        total += len(block)
+        if total > limit:
+            # 错误码自带 413 映射（contracts/errors.py 的 ERROR_HTTP_STATUS）。
+            raise DomainError(
+                ErrorCode.FILE_TOO_LARGE,
+                f"文件超过上限：允许 {limit} 字节（30MB），已读 {total} 字节仍未结束。",
+            )
+        blocks.append(block)
+    return b"".join(blocks)
+
+
+async def _mark_job_failed(container: Any, payload: JobPayloadV1, reason: str) -> None:
+    """投递失败：任务没进队列，登记一条失败并把任务置为 FAILED。
+
+    与 Worker 的失败补记不同——这里用 ORM 而不是 ``PostgresJobControl.record_failure``：
+    本函数只在 API 进程里跑，且单测用的是 sqlite，SQL 方言必须保持中立。
+    """
+    async with container.session_factory() as db:
+        await db.execute(
+            update(IngestJob)
+            .where(
+                IngestJob.job_id == payload.job_id,
+                IngestJob.workspace_id == payload.workspace_id,
+            )
+            .values(status=JobStatus.FAILED.value, updated_at=func.now())
+        )
+        db.add(
+            JobAttempt(
+                attempt_id=uuid.uuid4(),
+                job_id=payload.job_id,
+                workspace_id=payload.workspace_id,
+                attempt_no=payload.expected_attempt_no,
+                status=JobStatus.FAILED.value,
+                current_stage=IngestStage.QUEUED.value,
+                failure={"reason": reason, "error_class": ErrorCode.QUEUE_UNAVAILABLE.value},
+                started_at=func.now(),
+                finished_at=func.now(),
+            )
+        )
+        await db.commit()
 
 
 @router.post(
     "/knowledge-bases/{kb_id}/documents/upload",
-    response_model=UploadIngestResponse,
+    response_model=UploadAcceptedResponse,
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_csrf)],
 )
@@ -53,22 +129,38 @@ async def upload_and_ingest_document(
     ctx: Annotated[AuthContext, Depends(current_context)],
     authz: Annotated[AuthzPort, Depends(get_authz)],
     file: UploadFile = File(...),
-) -> UploadIngestResponse:
+) -> UploadAcceptedResponse | JSONResponse:
+    """受理一次上传：落库 + 投递，立刻返回 201。"""
     await authz.require_kbs(ctx, [kb_id], GrantLevel.WRITE)
 
     filename = (file.filename or "untitled.txt").strip()
-    if not filename.lower().endswith(_ALLOWED_SUFFIXES):
+    lower_name = filename.lower()
+    if lower_name.endswith(".doc"):
+        # 老 Word 二进制格式：解析链不接，按 415 明确提示另存。
         raise DomainError(
-            "UNSUPPORTED_FILE_TYPE", "第一阶段仅支持上传 .txt 或 .md 文件。", status_code=400
+            ErrorCode.UNSUPPORTED_FILE_TYPE,
+            "暂不支持 .doc 格式：请另存为 .docx 后重新上传。",
+        )
+    if not lower_name.endswith(_ALLOWED_SUFFIXES):
+        raise DomainError(
+            ErrorCode.UNSUPPORTED_FILE_TYPE,
+            f"不支持的文件类型：{filename}。仅支持 {'/'.join(_ALLOWED_SUFFIXES)}。",
         )
 
-    raw = await file.read()
+    container = request.app.state.container
+    raw = await _read_limited(file, container.settings.max_upload_bytes)
     if not raw:
-        raise DomainError("EMPTY_FILE", "上传文件不能为空。", status_code=400)
+        raise DomainError(ErrorCode.INVALID_REQUEST, "上传文件内容为空（0 字节）。")
+    if is_legacy_doc(raw):
+        # 改名绕过后缀的情况：按魔数二次拦截。
+        raise DomainError(
+            ErrorCode.UNSUPPORTED_FILE_TYPE,
+            "暂不支持 .doc 格式：请另存为 .docx 后重新上传。",
+        )
 
     content_sha256 = hashlib.sha256(raw).hexdigest()
-    container = request.app.state.container
 
+    # ── 版本判定：独立短事务。判完立刻释放连接，不把判定锁进后续写入事务。 ──
     async with container.session_factory() as db:
         decision = await container.version_judge.judge_version(
             ctx, kb_id, filename, content_sha256, db
@@ -79,42 +171,57 @@ async def upload_and_ingest_document(
         and decision.document_id
         and decision.version_id
     ):
-        return UploadIngestResponse(
-            verdict=decision.verdict.value,
+        # 幂等命中：内容与生效版本一致，不建 job、不投递。
+        body = UploadAcceptedResponse(
+            job_id=None,
+            verdict=VersionVerdict.UNCHANGED.value,
             document_id=decision.document_id,
             version_id=decision.version_id,
             content_sha256=content_sha256,
             job_status="SKIPPED",
-            indexed_chunks=0,
-            reason="内容与当前生效版本一致，幂等跳过。",
         )
+        # 同一路由两种状态码：已存在的资源不算「创建」，返回 200。
+        return JSONResponse(status_code=status.HTTP_200_OK, content=body.model_dump(mode="json"))
 
+    # ── 登记文档与版本：走知识模块的 service（不在 A 的目录，无法并入下面的事务）──
     if decision.document_id is None:
         doc = await container.documents.create_document(
             ctx, kb_id=kb_id, title=filename, source_type="upload"
         )
         document_id = doc.document_id
-        version_no = 1
-        existing_versions = []
+        existing_versions: list = []
     else:
         document_id = decision.document_id
+        # 版本号由知识模块在事务内分配（先锁文档行），并发上传不会重号。
         existing_versions = await container.documents.list_versions(ctx, document_id)
-        version_no = (max((v.version_no for v in existing_versions), default=0)) + 1
 
     # 若之前同哈希版本登记过但未发布生效，直接复用该版本恢复入库，避免卡死。
     reused = next((v for v in existing_versions if v.content_sha256 == content_sha256), None)
     if reused is not None:
         version = reused
+        if version.status != VersionStatus.READY.value:
+            # 之前失败或中断的版本：状态排回队列，等 Worker 重新领取。
+            async with container.session_factory() as db:
+                await container.version_status.mark_queued(
+                    ctx,
+                    VersionRef(
+                        workspace_id=ctx.workspace_id,
+                        kb_id=kb_id,
+                        document_id=document_id,
+                        version_id=version.version_id,
+                    ),
+                    db,
+                )
+                await db.commit()
     else:
         version = await container.documents.register_version(
             ctx,
             document_id=document_id,
-            version_no=version_no,
             content_sha256=content_sha256,
             status=VersionStatus.QUEUED,
         )
 
-    # 确保知识库已有生效索引代次（无则自动初始化默认 G1）。
+    # 确保知识库已有生效索引代次：Worker 写索引时要靠它。并发下由唯一索引仲裁。
     await container.ensure_default_generation(ctx, kb_id)
 
     job_id = uuid.uuid4()
@@ -132,6 +239,7 @@ async def upload_and_ingest_document(
         actor_id=ctx.actor_id,
     )
 
+    # ── A 自有数据（原文字节 + 任务）收敛进同一个事务 ──
     async with container.session_factory() as db:
         if await db.get(SourceBlob, version.version_id) is None:
             db.add(
@@ -152,6 +260,7 @@ async def upload_and_ingest_document(
                 job_type=JobType.INGEST_FILE.value,
                 status=JobStatus.QUEUED.value,
                 expected_attempt_no=1,
+                # 每次上传都是新 job，带 job_id 天然唯一；带 version_id 便于按版本反查。
                 idempotency_key=f"upload:{ctx.workspace_id}:{version.version_id}:{job_id}",
                 payload=payload.model_dump(mode="json"),
                 target_id=version.version_id,
@@ -159,13 +268,79 @@ async def upload_and_ingest_document(
         )
         await db.commit()
 
-    outcome = await container.ingestion.run(payload)
-    return UploadIngestResponse(
+    # 投递：队列模式由 INGEST_QUEUE 显式决定（celery 交给后台 Worker，inline 在本进程内跑完）。
+    # 投递失败不能让任务假装「已排队」：置 FAILED 后把可重试的 503 抛给调用方。
+    try:
+        await resolve_queue(container).enqueue(payload)
+    except DomainError as exc:
+        await _mark_job_failed(container, payload, exc.message)
+        raise
+
+    return UploadAcceptedResponse(
+        job_id=job_id,
         verdict=decision.verdict.value,
         document_id=document_id,
         version_id=version.version_id,
         content_sha256=content_sha256,
-        job_status=outcome.status.value,
-        indexed_chunks=outcome.written,
-        reason=outcome.reason,
+        job_status="QUEUED",
     )
+
+
+def _require_job_visible(ctx: AuthContext, snapshot: object) -> None:
+    """任务必须存在，且（对普通用户而言）是自己发起的；否则一律 404。"""
+    from pyknora.modules.ingestion.jobs import JobSnapshot
+
+    assert isinstance(snapshot, JobSnapshot | type(None))
+    if snapshot is None:
+        raise not_found("任务不存在。")
+    if not ctx.is_admin and snapshot.actor_id != ctx.actor_id:
+        raise not_found("任务不存在。")
+
+
+@router.get("/ingestion-jobs/{job_id}", response_model=JobStatusView)
+async def get_ingestion_job(
+    job_id: uuid.UUID,
+    request: Request,
+    ctx: Annotated[AuthContext, Depends(current_context)],
+    authz: Annotated[AuthzPort, Depends(get_authz)],
+) -> JobStatusView:
+    """查询入库任务状态与当前阶段；普通用户只能看到自己发起的任务。"""
+    container = request.app.state.container
+    async with container.session_factory() as db:
+        snapshot = await load_job(db, job_id=job_id, workspace_id=ctx.workspace_id)
+    _require_job_visible(ctx, snapshot)
+    # 必须先查库才知道 kb_id，因此鉴权放在查询之后；跨租户在上一步已查不到。
+    if snapshot.kb_id is not None:
+        await authz.require_kbs(ctx, [snapshot.kb_id], GrantLevel.READ)
+    return snapshot.view
+
+
+@router.post(
+    "/ingestion-jobs/{job_id}/retry",
+    response_model=JobStatusView,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_csrf)],
+)
+async def retry_ingestion_job(
+    job_id: uuid.UUID,
+    request: Request,
+    ctx: Annotated[AuthContext, Depends(current_context)],
+    authz: Annotated[AuthzPort, Depends(get_authz)],
+) -> JobStatusView:
+    """手动重试一个已失败的任务：重新排队并投递；不是失败终态则 409。"""
+    container = request.app.state.container
+    async with container.session_factory() as db:
+        snapshot = await load_job(db, job_id=job_id, workspace_id=ctx.workspace_id)
+    _require_job_visible(ctx, snapshot)
+    if snapshot.kb_id is not None:
+        await authz.require_kbs(ctx, [snapshot.kb_id], GrantLevel.READ)
+
+    payload = await container.job_maintenance.retry(job_id=job_id, workspace_id=ctx.workspace_id)
+    try:
+        await resolve_queue(container).enqueue(payload)
+    except DomainError as exc:
+        # 已重新排队却投递失败：回写失败，不让它停在 QUEUED。
+        await _mark_job_failed(container, payload, exc.message)
+        raise
+    async with container.session_factory() as db:
+        return (await load_job(db, job_id=job_id, workspace_id=ctx.workspace_id)).view

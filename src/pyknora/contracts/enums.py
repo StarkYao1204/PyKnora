@@ -11,9 +11,18 @@ from enum import Enum
 
 # ── identity / models / runtime 模块 ──
 class Role(str, Enum):
+    """两种角色：管理员拥有全部权限；用户可上传、检索、问答，但只看得到自己上传的文档。"""
+
     WORKSPACE_ADMIN = "WORKSPACE_ADMIN"
-    CONTRIBUTOR = "CONTRIBUTOR"
-    KNOWLEDGE_USER = "KNOWLEDGE_USER"
+    USER = "USER"
+
+
+class UserStatus(str, Enum):
+    """账号状态：自助注册后待审核；管理员通过后才能登录；被拒绝的可重新提交注册。"""
+
+    PENDING = "PENDING"
+    ACTIVE = "ACTIVE"
+    REJECTED = "REJECTED"
 
 
 class GrantLevel(str, Enum):
@@ -26,6 +35,8 @@ class ModelType(str, Enum):
     CHAT = "CHAT"
     EMBEDDING = "EMBEDDING"
     RERANK = "RERANK"
+    # 多模态识别（S7）：OCR 走本地 RapidOCR，不占模型配置槽位。
+    VISION = "VISION"
 
 
 class ModelConfigStatus(str, Enum):
@@ -135,12 +146,21 @@ class JobType(str, Enum):
     CLEANUP_DOCUMENT = "CLEANUP_DOCUMENT"
     CLEANUP_KB = "CLEANUP_KB"
     CLEANUP_WORKSPACE = "CLEANUP_WORKSPACE"
+    MIGRATE_EMBEDDING = "MIGRATE_EMBEDDING"
 
 
 class DeletionTargetType(str, Enum):
     WORKSPACE = "WORKSPACE"
     KNOWLEDGE_BASE = "KNOWLEDGE_BASE"
     DOCUMENT = "DOCUMENT"
+
+
+class EmbeddingMigrationStatus(str, Enum):
+    """索引迁移计划状态：执行中 / 重建完成待校验激活 / 失败。"""
+
+    RUNNING = "RUNNING"
+    READY = "READY"
+    FAILED = "FAILED"
 
 
 # ── qa / retrieval 模块 ──

@@ -77,7 +77,10 @@ class FakeContentReader:
         self,
         ctx: AuthContext,
         source_ref: SourceRef,
+        *,
+        quote_hash: str | None = None,
     ) -> SourceExcerpt:
+        del quote_hash  # Fake 不做内容复核，签名与真实实现保持一致。
         self._faults.maybe_trigger("ContentReader", "get_excerpt")
         if source_ref.workspace_id != ctx.workspace_id:
             raise DomainError("FORBIDDEN", "Source belongs to another workspace.")

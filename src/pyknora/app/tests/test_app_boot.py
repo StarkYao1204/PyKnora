@@ -17,6 +17,7 @@ def test_settings() -> Settings:
     return Settings(
         app_env="test",
         database_url="postgresql+asyncpg://pyknora:pyknora@localhost:5432/pyknora",
+        ingest_queue="inline",
     )
 
 

@@ -21,7 +21,7 @@
 （不构成约束）。在小组把某模块的契约统一定稿之前，devtools **默认使用镜像**，
 不受主干上尚不一致的真实契约影响；定稿后把该模块加进
 `loader.py` 的 `ADOPTED_REAL_MODULES` 并删除对应镜像（流程见
-[COLLABORATION.md](../../docs/COLLABORATION.md) §4）。
+[ADR-0002](../../../docs/adr/0002-contract-first.md)）。
 调试可用 `PYKNORA_REAL_CONTRACTS=<模块|all>` 临时切换到真实契约，
 `PYKNORA_STRICT_CONTRACTS=1` 要求全部来自真实契约、缺失即报错。
 

@@ -1,0 +1,98 @@
+# 局域网演示形态：HTTP、一条命令起全套（scripts/lan-up.ps1）。
+# 与开发用的 docker-compose.test.yml 使用不同的项目名，互不干扰；数据库不向宿主机开放端口。
+# api 容器启动时先执行迁移再起服务，所以不需要手动 make migrate。
+name: pyknora-lan
+
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "${LAN_PORT:-80}:80"
+    volumes:
+      - ./nginx/nginx.lan.conf:/etc/nginx/conf.d/default.conf:ro
+      # 前端构建产物（cd frontend && npm run build）；只读挂载，改代码后重新构建即可。
+      - ../frontend/dist:/usr/share/nginx/html:ro
+    depends_on:
+      api:
+        condition: service_healthy
+
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.api
+    env_file:
+      - ../.env.lan
+    environment:
+      DATABASE_URL: postgresql+asyncpg://pyknora:pyknora@db:5432/pyknora
+      REDIS_URL: redis://redis:6379/0
+      INGEST_QUEUE: celery
+      FORWARDED_ALLOW_IPS: 172.29.0.0/16
+    # 启动即迁移：单实例部署下最省事；多副本时不要这样做。
+    command: >
+      sh -c "alembic upgrade head &&
+      exec uvicorn pyknora.app.main:app --host 0.0.0.0 --port 8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: >
+        python -c "import urllib.request,sys;
+        sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=3).status == 200 else 1)"
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.worker
+    env_file:
+      - ../.env.lan
+    environment:
+      DATABASE_URL: postgresql+asyncpg://pyknora:pyknora@db:5432/pyknora
+      REDIS_URL: redis://redis:6379/0
+      INGEST_QUEUE: celery
+    command: ["pyknora", "worker", "--concurrency", "${WORKER_CONCURRENCY:-2}"]
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: pyknora
+      POSTGRES_PASSWORD: pyknora
+      POSTGRES_DB: pyknora
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pyknora -d pyknora"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
+  redisdata:
+
+networks:
+  default:
+    # 固定网段，api 才能只信任内网里的 nginx。
+    ipam:
+      config:
+        - subnet: 172.29.0.0/16

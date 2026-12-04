@@ -11,7 +11,6 @@ from pyknora.contracts.identity import (
     AuthContext,
     AuthorizedScope,
     AuthPrincipal,
-    KbGrantView,
 )
 from pyknora.contracts.knowledge import (
     ActiveScope,
@@ -57,7 +56,6 @@ __all__ = [
     "ExecutionContext",
     "HighlightRange",
     "JobPayloadV1",
-    "KbGrantView",
     "ModelConfigView",
     "ModelRuntime",
     "ProbeResult",

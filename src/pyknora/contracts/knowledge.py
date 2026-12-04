@@ -118,6 +118,8 @@ class JobPayloadV1(BaseModel):
                 raise ValueError("CLEANUP_DOCUMENT requires kb_id and document_id")
         elif self.job_type == JobType.CLEANUP_KB and not self.kb_id:
             raise ValueError("CLEANUP_KB requires kb_id")
+        elif self.job_type == JobType.MIGRATE_EMBEDDING and not self.kb_id:
+            raise ValueError("MIGRATE_EMBEDDING requires kb_id")
         return self
 
 
@@ -144,6 +146,8 @@ class SourceExcerpt(BaseModel):
     locator: SourceLocator
     text: str
     highlight_ranges: list[HighlightRange] = Field(default_factory=list)
+    # 本次返回正文的 SHA-256；历史引用凭它做「内容未变」复核。
+    quote_hash: str | None = None
 
 
 class ActiveScope(BaseModel):
@@ -172,14 +176,35 @@ class ContentReader(Protocol):
         self, scope: AuthorizedScope, tx: object | None = None
     ) -> Awaitable[ActiveScope]: ...
 
-    def get_excerpt(self, ctx: AuthContext, source_ref: SourceRef) -> Awaitable[SourceExcerpt]: ...
+    def get_excerpt(
+        self, ctx: AuthContext, source_ref: SourceRef, *, quote_hash: str | None = None
+    ) -> Awaitable[SourceExcerpt]: ...
 
 
 @runtime_checkable
 class ContentMaintenance(Protocol):
-    def schedule_workspace_cleanup(
-        self, ctx: AuthContext, workspace_id: uuid.UUID, tx: object | None = None
-    ) -> Awaitable[Ack]: ...
+    """删除后的清理任务登记与投递（D7）。
+
+    ``schedule_*`` 在调用方事务内写任务行并返回载荷；``dispatch`` 在事务提交后
+    尽力投递（失败留给巡检补投）。实现归 ingestion 模块，由装配层注入知识服务。
+    """
+
+    def schedule_document_cleanup(
+        self,
+        ctx: AuthContext,
+        kb_id: uuid.UUID,
+        document_id: uuid.UUID,
+        tx: object | None = None,
+    ) -> Awaitable[JobPayloadV1]: ...
+
+    def schedule_kb_cleanup(
+        self,
+        ctx: AuthContext,
+        kb_id: uuid.UUID,
+        tx: object | None = None,
+    ) -> Awaitable[JobPayloadV1]: ...
+
+    def dispatch(self, payload: JobPayloadV1) -> Awaitable[None]: ...
 
 
 @runtime_checkable
@@ -199,6 +224,24 @@ class PublishPort(Protocol):
     def activate_version(self, ctx: AuthContext, ref: VersionRef, tx: object) -> Awaitable[Ack]: ...
 
 
+@runtime_checkable
+class VersionStatusPort(Protocol):
+    """文档版本状态的写入口：由入库流水线驱动，表归 knowledge 模块。
+
+    - ``mark_parsing``：领取任务后 QUEUED / PARSING → PARSING
+    - ``mark_queued``：等待重试、手动重试或重新上传时 → QUEUED
+    - ``mark_failed``：确定性失败或重试耗尽 → FAILED
+
+    READY 由 ``PublishPort.activate_version`` 负责，不在这里。
+    """
+
+    def mark_parsing(self, ctx: AuthContext, ref: VersionRef, tx: object) -> Awaitable[Ack]: ...
+
+    def mark_queued(self, ctx: AuthContext, ref: VersionRef, tx: object) -> Awaitable[Ack]: ...
+
+    def mark_failed(self, ctx: AuthContext, ref: VersionRef, tx: object) -> Awaitable[Ack]: ...
+
+
 class KbView(BaseModel):
     """知识库视图 DTO；service 层对外只返回此 DTO，绝不返回 ORM 实体。"""
 
@@ -212,7 +255,11 @@ class KbView(BaseModel):
 
 
 class DocumentView(BaseModel):
-    """逻辑文档视图 DTO；service 层对外只返回此 DTO（不泄露 deleted_at 内部状态）。"""
+    """逻辑文档视图 DTO；service 层对外只返回此 DTO（不泄露 deleted_at 内部状态）。
+
+    ``owner_user_id`` 是文档归属人：普通用户只能看到归属人是自己的文档，管理员看得到全部。
+    存量数据在归属人上线之前入库的，归属人为空，只对管理员可见。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -221,6 +268,7 @@ class DocumentView(BaseModel):
     workspace_id: UUID
     title: str
     source_type: str
+    owner_user_id: UUID | None = None
     active_version_id: UUID | None = None
     created_at: Time
 

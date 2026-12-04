@@ -136,6 +136,16 @@ class ModelConfigPort(Protocol):
         migration_plan: EmbeddingMigrationPlan | None = None,
     ) -> Awaitable[ModelRuntime]: ...
 
+    def switch_active(
+        self,
+        workspace_id: uuid.UUID,
+        model_type: ModelType,
+        model_config_id: uuid.UUID,
+        tx: object,
+    ) -> Awaitable[None]:
+        """在调用方事务内退役旧 ACTIVE、启用目标配置（索引迁移激活 / 回滚用）。"""
+        ...
+
 
 @runtime_checkable
 class ModelProviderPort(Protocol):

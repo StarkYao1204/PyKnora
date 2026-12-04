@@ -19,7 +19,6 @@ from pyknora.devtools.seeds.fixtures import (
 _TENANT_EXPORTS = frozenset(
     {
         "SeedKb",
-        "SeedKbGrant",
         "SeedMembership",
         "SeedSummary",
         "SeedUser",
@@ -48,7 +47,6 @@ __all__ = [
     "DocumentFixture",
     "DocumentManifest",
     "SeedKb",
-    "SeedKbGrant",
     "SeedMembership",
     "SeedSummary",
     "SeedUser",

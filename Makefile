@@ -1,7 +1,7 @@
 # 常用命令。PowerShell 版本见 scripts/*.ps1。
 .DEFAULT_GOAL := help
 
-.PHONY: help lint format test test-module migrate seed up down
+.PHONY: help lint format test test-module migrate seed up down worker lan-up
 
 help:
 	@echo "make lint              ruff format --check + ruff check + import-linter"
@@ -11,6 +11,8 @@ help:
 	@echo "make migrate           alembic upgrade head 并检查迁移单头"
 	@echo "make seed              双租户种子（内存模式演示）"
 	@echo "make up / make down    docker compose 启停"
+	@echo "make worker            宿主机启动后台 Worker（Windows 自动用 solo 池）"
+	@echo "make lan-up            局域网一键起全套服务（HTTP），见 scripts/lan-up.ps1"
 
 lint:
 	uv run ruff format --check .
@@ -39,3 +41,9 @@ up:
 
 down:
 	docker compose -f docker/docker-compose.yml down
+
+worker:
+	uv run --frozen pyknora worker
+
+lan-up:
+	powershell -ExecutionPolicy Bypass -File scripts/lan-up.ps1

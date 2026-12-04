@@ -348,7 +348,7 @@ async def test_activation_rolls_back_g1_retirement_when_final_update_fails(candi
 @pytest.mark.asyncio
 async def test_activation_requires_current_workspace_admin(candidate_setup):
     setup = candidate_setup
-    contributor = setup.ctx.model_copy(update={"role": Role.CONTRIBUTOR})
+    contributor = setup.ctx.model_copy(update={"role": Role.USER})
     setup.authz.recheck_actor.return_value = setup.scope.scope.model_copy(
         update={"context": contributor}
     )
@@ -390,12 +390,11 @@ async def test_auth12_rollback_keeps_deleted_chunks_and_revoked_access_invisible
     authz.register_kb(workspace, kb)
     authz.set_member(workspace, setup.ctx.actor_id, Role.WORKSPACE_ADMIN)
     reader_ctx, revoked_ctx = (
-        setup.ctx.model_copy(update={"actor_id": uuid.uuid4(), "role": Role.KNOWLEDGE_USER})
-        for _ in range(2)
+        setup.ctx.model_copy(update={"actor_id": uuid.uuid4(), "role": Role.USER}) for _ in range(2)
     )
+    # 两角色模型下，工作区内的普通用户都能读库；「撤权」表现为成员被停用。
     for ctx in (reader_ctx, revoked_ctx):
-        authz.set_member(workspace, ctx.actor_id, Role.KNOWLEDGE_USER)
-        authz.set_grant(workspace, kb, ctx.actor_id, GrantLevel.READ)
+        authz.set_member(workspace, ctx.actor_id, Role.USER)
     content = FakeContentReader(authz=authz, store=InMemoryIndexStore())
     for source in (setup.source, archived):
         content.register_active_version(workspace, kb, source.document_id, source.version_id)
@@ -431,7 +430,7 @@ async def test_auth12_rollback_keeps_deleted_chunks_and_revoked_access_invisible
     assert (await content.get_excerpt(reader_ctx, archived)).ref == archived
     assert await visible_refs(revoked_ctx) == {setup.source.chunk_id, archived.chunk_id}
     content.deactivate_document(workspace, kb, archived.document_id)
-    authz.revoke_grant(workspace, kb, revoked_ctx.actor_id)
+    authz.set_member_enabled(workspace, revoked_ctx.actor_id, enabled=False)
 
     validator = GenerationValidationService(lambda tx: tx, authz, content, setup.snapshot_for)
     activation = GenerationActivationService(lambda tx: tx, authz, validator, content.active_scope)

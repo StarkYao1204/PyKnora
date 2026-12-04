@@ -21,6 +21,7 @@ from pyknora.contracts.models import (
     ModelConfigView,
     ProbeResult,
 )
+from pyknora.modules.models.config.schemas import ChatModelOption
 from pyknora.modules.models.config.service import ModelConfigService
 from pyknora.shared.web.dependencies import (
     current_context,
@@ -187,12 +188,24 @@ async def check_model_readiness(
     return ApiResponse(
         data=ModelReadinessView(
             ready=overall_ready,
-            can_manage_all=(ctx.role == Role.WORKSPACE_ADMIN),
-            can_switch_chat=True,
+            can_manage_all=ctx.role == Role.WORKSPACE_ADMIN,
+            # 切换工作区的 CHAT 模型会影响所有成员，仅管理员可做。
+            can_switch_chat=ctx.role == Role.WORKSPACE_ADMIN,
             slots=slots,
         ),
         request_id=request_id_of(request),
     )
+
+
+@router.get("/CHAT/options", response_model=ApiResponse[Page[ChatModelOption]])
+async def list_chat_options(
+    request: Request,
+    ctx: Annotated[AuthContext, Depends(current_context)],
+    service: Annotated[ModelConfigService, Depends(get_model_config)],
+    page: Annotated[PageRequest, Depends(page_params)],
+) -> ApiResponse[Page[ChatModelOption]]:
+    result = await service.list_chat_options(ctx, page.limit, page.cursor)
+    return ApiResponse(data=result, request_id=request_id_of(request))
 
 
 @router.post(
@@ -203,10 +216,9 @@ async def check_model_readiness(
 async def switch_chat_model(
     request: Request,
     model_config_id: uuid.UUID,
-    ctx: Annotated[AuthContext, Depends(current_context)],
+    ctx: Annotated[AuthContext, Depends(require_admin)],
     service: Annotated[ModelConfigService, Depends(get_model_config)],
 ) -> ApiResponse[ModelConfigView]:
-    """普通用户与内容贡献者仅可切换已探测通过的 CHAT 模型（EMBEDDING/RERANK 仍限管理员）。"""
-    admin_ctx = ctx.model_copy(update={"role": Role.WORKSPACE_ADMIN})
-    result = await service.activate(admin_ctx, ModelType.CHAT, model_config_id)
+    """切换工作区生效的 CHAT 模型：仅管理员（会影响工作区全部成员）。"""
+    result = await service.switch_chat(ctx, model_config_id)
     return ApiResponse(data=result, request_id=request_id_of(request))

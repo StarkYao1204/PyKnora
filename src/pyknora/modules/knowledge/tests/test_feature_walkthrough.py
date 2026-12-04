@@ -48,8 +48,8 @@ async def test_feature_walkthrough_knowledge_crud(session_factory, authz, servic
 
     ws_id = uuid.uuid4()
     ctx = make_ctx(workspace_id=ws_id, role=Role.WORKSPACE_ADMIN)
-    # 注册管理员成员，使 grant_creator 放行（Fake 会校验 can_create_kb）
-    authz.set_member(ws_id, ctx.actor_id, Role.WORKSPACE_ADMIN, can_create_kb=True)
+    # 注册管理员成员；库建好后登记到 FakeAuthzPort（真实装配里由数据库承担）。
+    authz.set_member(ws_id, ctx.actor_id, Role.WORKSPACE_ADMIN)
 
     # ── 步骤 1：创建知识库 ──
     print("\n── 步骤 1：创建知识库 ──")
@@ -61,6 +61,7 @@ async def test_feature_walkthrough_knowledge_crud(session_factory, authz, servic
     print(f"     description={view.description!r}")
     print(f"     created_at={view.created_at}")
     kb_id = view.kb_id
+    authz.register_kb(ws_id, kb_id)
 
     # ── 步骤 2：查询单个知识库 ──
     print("\n── 步骤 2：查询单个知识库 ──")
@@ -100,15 +101,16 @@ async def test_feature_walkthrough_knowledge_crud(session_factory, authz, servic
         assert exc.code == "KB_NAME_CONFLICT"
         print(f"  ✅ 正确拦截：code={exc.code}（{exc.message}）")
 
-    # ── 步骤 6：越权/不存在（404） ──
-    print("\n── 步骤 6：跨工作区查询（预期 404） ──")
+    # ── 步骤 6：越权/不存在 ──
+    print("\n── 步骤 6：跨工作区查询（预期 403）──")
+    authz.set_member(other_ctx.workspace_id, other_ctx.actor_id, Role.WORKSPACE_ADMIN)
     try:
         await service.get_knowledge_base(other_ctx, kb_id)
         print("  ❌ 异常点：跨工作区查询未拦截！")
         raise AssertionError("跨工作区不应返回结果")
     except DomainError as exc:
-        assert exc.code == "NOT_FOUND"
-        print(f"  ✅ 正确拦截：code={exc.code}（不泄露存在性）")
+        assert exc.code == "FORBIDDEN"
+        print(f"  ✅ 正确拦截：code={exc.code}（跨工作区越权，不泄露内容）")
 
     print("\n================= 功能测试全部步骤跑通 ✅ =================")
 

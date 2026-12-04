@@ -3,8 +3,8 @@
 本期仅 EMBEDDING 用途（02 §2.3），但接口按 model_type 通用，不硬编码单一
 类型。草稿创建即加密 api_key（明文只在创建时出现一次）；探测由可注入的探测
 端口完成并把 ProbeResult 写入 probe_result；激活要求已探测成功（否则
-MODEL_PROBE_REQUIRED），并 retire 同用途旧 ACTIVE。探测端口默认 mock_probe，
-C 的 ModelProviderPort.probe 就绪后由装配层注入真实实现。
+MODEL_PROBE_REQUIRED），并 retire 同用途旧 ACTIVE。默认探测配置的模型网关；
+显式 mock provider 仍可离线使用。
 """
 
 from __future__ import annotations
@@ -12,14 +12,13 @@ from __future__ import annotations
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
 
 from pyknora.contracts.common import Page
-from pyknora.contracts.enums import ModelConfigStatus, ModelType, Role
+from pyknora.contracts.enums import AuditOutcome, ModelConfigStatus, ModelType, Role
 from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.models import (
     ModelConfigInput,
@@ -28,23 +27,16 @@ from pyknora.contracts.models import (
     ModelRuntime,
     ProbeResult,
 )
+from pyknora.contracts.runtime import AuditPort
 from pyknora.modules.models.config.crypto import encrypt_api_key
 from pyknora.modules.models.config.models import ModelConfig
+from pyknora.modules.models.config.probe import ModelProbe
 from pyknora.modules.models.config.repository import ModelConfigRepository
+from pyknora.modules.models.config.schemas import ChatModelOption
 from pyknora.shared.security.envelope import decrypt_secret
 from pyknora.shared.web.errors import conflict, forbidden, not_found
 
 ProbePort = Callable[[ModelRuntime], Awaitable[ProbeResult]]
-
-
-async def mock_probe(runtime: ModelRuntime) -> ProbeResult:
-    """默认探测：模拟成功，EMBEDDING 返回固定维度 768；真实实现由 C 提供。"""
-    return ProbeResult(
-        ok=True,
-        latency_ms=10,
-        checked_at=datetime.now(UTC),
-        embedding_dimension=768 if runtime.model_type == ModelType.EMBEDDING else None,
-    )
 
 
 class ModelConfigService:
@@ -54,11 +46,24 @@ class ModelConfigService:
         master_key: bytes,
         key_version: int,
         probe: ProbePort | None = None,
+        audit: AuditPort | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._master_key = master_key
         self._key_version = key_version
-        self._probe = probe or mock_probe
+        self._probe = probe or ModelProbe()
+        self._repo = ModelConfigRepository()
+        self._audit = audit
+
+    async def _audit_config(self, ctx: AuthContext, action: str, config_id: uuid.UUID) -> None:
+        if self._audit is None:
+            return
+        try:
+            await self._audit.record(
+                ctx, action, AuditOutcome.SUCCESS, target_type="MODEL_CONFIG", target_id=config_id
+            )
+        except Exception:  # noqa: BLE001 - 审计是旁路
+            pass
         self._repo = ModelConfigRepository()
 
     @asynccontextmanager
@@ -160,6 +165,28 @@ class ModelConfigService:
                     items.append(self._to_view(active))
         return ModelConfigSlotsView(items=items)
 
+    async def list_chat_options(
+        self, ctx: AuthContext, limit: int, cursor: str | None
+    ) -> Page[ChatModelOption]:
+        if ctx.role is None:
+            raise forbidden()
+        async with self._tx() as session:
+            rows, next_cursor = await self._repo.list_page(
+                session, ctx.workspace_id, ModelType.CHAT, limit, cursor, probed_only=True
+            )
+        return Page(
+            items=[
+                ChatModelOption(
+                    model_config_id=config.model_config_id,
+                    model_name=config.model_name,
+                    provider=config.provider,
+                    active=config.status == ModelConfigStatus.ACTIVE.value,
+                )
+                for config in rows
+            ],
+            next_cursor=next_cursor,
+        )
+
     async def get_version(
         self, ctx: AuthContext, model_type: ModelType, model_config_id: uuid.UUID
     ) -> ModelConfigView:
@@ -192,7 +219,11 @@ class ModelConfigService:
             if config is None or config.model_type != model_type.value:
                 raise not_found()
             runtime = self._build_runtime(config)
-            result = await self._probe(runtime)
+        result = await self._probe(runtime)
+        async with self._tx() as session:
+            config = await self._repo.get(session, ctx.workspace_id, model_config_id)
+            if config is None or config.model_type != model_type.value:
+                raise not_found()
             config.probe_result = result.model_dump(mode="json")
             await session.flush()
         return result
@@ -201,13 +232,27 @@ class ModelConfigService:
         self, ctx: AuthContext, model_type: ModelType, model_config_id: uuid.UUID
     ) -> ModelConfigView:
         self._require_admin(ctx)
+        view = await self._activate(ctx.workspace_id, model_type, model_config_id)
+        await self._audit_config(ctx, "MODEL_CONFIG_ACTIVATED", model_config_id)
+        return view
+
+    async def switch_chat(self, ctx: AuthContext, model_config_id: uuid.UUID) -> ModelConfigView:
+        """切换工作区生效的 CHAT 模型：仅管理员（会影响工作区全部成员）。"""
+        self._require_admin(ctx)
+        view = await self._activate(ctx.workspace_id, ModelType.CHAT, model_config_id)
+        await self._audit_config(ctx, "CHAT_MODEL_SWITCHED", model_config_id)
+        return view
+
+    async def _activate(
+        self, workspace_id: uuid.UUID, model_type: ModelType, model_config_id: uuid.UUID
+    ) -> ModelConfigView:
         async with self._tx() as session:
-            config = await self._repo.get(session, ctx.workspace_id, model_config_id)
+            config = await self._repo.get(session, workspace_id, model_config_id)
             if config is None or config.model_type != model_type.value:
                 raise not_found()
             if not config.probe_result or not config.probe_result.get("ok"):
                 raise conflict("MODEL_PROBE_REQUIRED", "启用前须先探测成功。")
-            active = await self._repo.get_active(session, ctx.workspace_id, model_type)
+            active = await self._repo.get_active(session, workspace_id, model_type)
             if active is not None and active.model_config_id != config.model_config_id:
                 active.status = ModelConfigStatus.RETIRED.value
             config.status = ModelConfigStatus.ACTIVE.value

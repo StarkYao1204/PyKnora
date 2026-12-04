@@ -9,7 +9,17 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, ForeignKey, String, UniqueConstraint, Uuid, func
+from sqlalchemy import (
+    JSON,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    UniqueConstraint,
+    Uuid,
+    func,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from pyknora.shared.db.base import Base
@@ -32,15 +42,32 @@ class KnowledgeBase(Base):
 
 
 class Document(Base):
-    """逻辑文档（稳定业务实体）；active_version_id 是发布指针，指向当前生效版本。"""
+    """逻辑文档（稳定业务实体）；active_version_id 是发布指针，指向当前生效版本。
+
+    ``owner_user_id`` 是归属人（上传者）：普通用户只看得到自己的文档，管理员看得到全部。
+    「同库、同归属人、同文件名」的未删除文档唯一——不同用户上传同名文件互不干扰。
+    """
 
     __tablename__ = "documents"
+    __table_args__ = (
+        Index(
+            "uq_documents_owner_title_active",
+            "kb_id",
+            "owner_user_id",
+            "title",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL AND owner_user_id IS NOT NULL"),
+            sqlite_where=text("deleted_at IS NULL AND owner_user_id IS NOT NULL"),
+        ),
+    )
 
     document_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     kb_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     source_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    # 为空表示归属人上线之前入库的存量文档，只对管理员可见。
+    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     active_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -49,11 +76,12 @@ class Document(Base):
 
 
 class DocumentVersion(Base):
-    """文档版本（内容快照）；同文档同哈希唯一，防止重复导入产生重复版本。"""
+    """文档版本（内容快照）；同文档同哈希唯一，版本号唯一，防止重复导入产生重复版本。"""
 
     __tablename__ = "document_versions"
     __table_args__ = (
         UniqueConstraint("document_id", "content_sha256", name="uq_version_document_hash"),
+        UniqueConstraint("document_id", "version_no", name="uq_document_versions_no"),
     )
 
     version_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)

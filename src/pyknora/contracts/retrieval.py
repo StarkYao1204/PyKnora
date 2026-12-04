@@ -12,7 +12,7 @@ from typing import Protocol, Self, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
 from pyknora.contracts.common import Time
-from pyknora.contracts.enums import GenerationStatus
+from pyknora.contracts.enums import EmbeddingMigrationStatus, GenerationStatus
 from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.knowledge import (
     ActiveScope,
@@ -54,6 +54,18 @@ class Evidence(BaseModel):
     title: str
     score: StrictFloat
     rank: StrictInt = Field(ge=1)
+
+
+class CitationView(BaseModel):
+    """已验证的引用：只含定位与校验哈希，不含证据正文（Q13 A）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ref: SourceRef
+    locator: SourceLocator
+    title: str
+    rank: StrictInt = Field(ge=1)
+    quote_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class ConfigFingerprint(BaseModel):
@@ -118,6 +130,27 @@ class MigrationLogEntry(BaseModel):
     rollback_reason: str | None = None
 
 
+class EmbeddingMigrationView(BaseModel):
+    """换 Embedding 配置的迁移计划与进度（D8）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plan_id: uuid.UUID
+    kb_id: uuid.UUID
+    from_generation_id: uuid.UUID
+    to_generation_id: uuid.UUID
+    from_config_id: uuid.UUID
+    to_config_id: uuid.UUID
+    status: EmbeddingMigrationStatus
+    job_id: uuid.UUID
+    total_documents: StrictInt = Field(ge=0)
+    processed_documents: StrictInt = Field(ge=0)
+    failed_documents: StrictInt = Field(ge=0)
+    error_reason: str | None = None
+    created_at: Time
+    finished_at: Time | None = None
+
+
 @runtime_checkable
 class IndexWritePort(Protocol):
     def upsert_pending(
@@ -131,6 +164,21 @@ class IndexWritePort(Protocol):
 
     def delete_version(
         self, ref: VersionRef, tx: object, generation_id: uuid.UUID | None = None
+    ) -> Awaitable[int]: ...
+
+
+@runtime_checkable
+class IndexCleanupPort(Protocol):
+    """删除清理用的索引回收端口：按文档或知识库分批删索引条目（D7）。"""
+
+    def delete_scope(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        kb_id: uuid.UUID,
+        document_id: uuid.UUID | None,
+        limit: int,
+        tx: object,
     ) -> Awaitable[int]: ...
 
 

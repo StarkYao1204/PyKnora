@@ -7,16 +7,17 @@ from pyknora.contracts.enums import (
     ModelType,
     Role,
     RunStatus,
+    UserStatus,
     VersionStatus,
 )
 
 
 def test_role_values() -> None:
-    assert [item.value for item in Role] == [
-        "WORKSPACE_ADMIN",
-        "CONTRIBUTOR",
-        "KNOWLEDGE_USER",
-    ]
+    assert [item.value for item in Role] == ["WORKSPACE_ADMIN", "USER"]
+
+
+def test_user_status_values() -> None:
+    assert [item.value for item in UserStatus] == ["PENDING", "ACTIVE", "REJECTED"]
 
 
 def test_grant_level_order() -> None:
@@ -26,7 +27,7 @@ def test_grant_level_order() -> None:
 
 
 def test_model_type_values() -> None:
-    assert [item.value for item in ModelType] == ["CHAT", "EMBEDDING", "RERANK"]
+    assert [item.value for item in ModelType] == ["CHAT", "EMBEDDING", "RERANK", "VISION"]
 
 
 def test_run_terminal_statuses() -> None:

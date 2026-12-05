@@ -1,43 +1,50 @@
-# contracts · 跨模块契约
+# contracts · 跨模块的数据形状与端口
 
-> **契约即代码：本目录是接口与数据形状的唯一来源。** 字段、枚举与端口签名直接写进对应
-> 模块的契约文件；`devtools/compat/` 的早期镜像只是参考起点。
-> 详见 [ADR-0002](../../../docs/adr/0002-contract-first.md)。
+业务模块之间不互相 import，协作时用的数据形状（DTO、枚举）和端口（Protocol）全部定义在这里。`app/` 装配层与各模块都只依赖本目录的类型。
 
 ## 1. 规则
 
-- 模块之间**只**通过本目录的类型与端口协作；模块代码不 import 其他模块。
-- 只放数据形状（DTO / 枚举）和端口（Protocol），不放实现。
-- 允许依赖：`pydantic`、标准库。禁止依赖 FastAPI、SQLAlchemy、LangChain、任何
-  `pyknora.modules` / `pyknora.app` 包。
-- 契约内部依赖保持单向：`common → identity → runtime → models → knowledge → retrieval`；
-  `ingestion` 只依赖 `identity` / `enums`。
+- 只放数据形状和端口签名，不放实现。
+- 允许依赖 `pydantic` 与标准库；不依赖 FastAPI、SQLAlchemy，也不依赖任何 `pyknora.modules` / `pyknora.app` 包（`import-linter` 强制）。
+- 本目录内部的依赖保持单向，新增引用时不要形成环。
 
 ## 2. 文件清单
 
-| 文件 | 归属 | 内容 |
-| --- | --- | --- |
-| `common.py` | 全员 | `ApiResponse`、`Page`、`Ack`、`CsrfView`、`HealthView`、`Time` |
-| `enums.py` | 全员（追加式） | 全部统一枚举（角色、状态、阶段、事件类型等） |
-| `errors.py` | 全员（追加式） | `ApiError`、`FailureView`、错误码与 HTTP 映射、`DomainError` |
-| `identity.py` | M1 | 登录/成员/授权视图、`AuthPrincipal` / `AuthContext` / `AuthorizedScope`、`AuthzPort` / `ChatScopePort` / `KnowledgeScopePort` |
-| `models.py` | M2 | `ModelConfig*`、`ProbeResult`、`ModelRuntime`、`EmbeddingMigrationPlan`、`EmbeddingBatch`、`ModelConfigPort` / `ModelProviderPort` |
-| `knowledge.py` | M3 | `VersionRef` / `SourceRef` / `SourceLocator`、`JobPayloadV1` / `AttemptRef`、`ContentReader` / `ContentMaintenance` / `VersionJudgePort` / `PublishPort` |
-| `ingestion.py` | M4 | `ParsedContent` / `TextChunk` / `ChunkPolicy`、`OcrPort` / `VisionPort`、`RecognitionUnavailable`、`DocumentParser` |
-| `retrieval.py` | M5 | `SearchEntry` / `Evidence` / `CitationView`、`IndexWritePort` / `IndexCleanupPort` / `GenerationPort`、`EmbeddingMigrationView` |
-| `runtime.py` | M7 | `ExecutionBudget`、`Run*`、`AuditEvent*`、`CancelSignal`、`RunPort` / `AuditPort` |
-| `tests/` | 全员 | DTO 形状、枚举与端口签名回归 |
+| 文件 | 内容 |
+| --- | --- |
+| `common.py` | HTTP 通用形状：`ApiResponse`、`Page`、`Ack`、`CsrfView`、`HealthView`，以及统一的时间类型 `Time` |
+| `enums.py` | 全部统一枚举：角色、账号状态、任务与版本状态、入库阶段、索引代次状态、错误相关枚举等 |
+| `errors.py` | `ApiError`、`FailureView`、`FieldError`、`ErrorEnvelope`；`ErrorCode` 到 HTTP 状态的映射；`DomainError`；`details` 的公开字段白名单 |
+| `identity.py` | 登录 / 会话 / 注册视图，`AuthPrincipal`、`AuthContext`、`AuthorizedScope`，工作区与成员视图，`KbAccess`；端口 `AuthzPort`、`ChatScopePort`、`KnowledgeScopePort` |
+| `runtime.py` | `ExecutionBudget`、`RunStartSpec` / `RunOutcome` / `RunView`、`AuditEventInput` / `AuditEventView`、`CancelSignal`；端口 `RunPort`、`AuditPort` |
+| `models.py` | `ModelConfigInput`、`ProbeResult`、`ModelConfigView` 及聚合视图、`ModelRuntime`、`EmbeddingMigrationPlan`、`EmbeddingBatch`；端口 `ModelConfigPort`、`ModelProviderPort` |
+| `knowledge.py` | `VersionRef` / `SourceRef` / `SourceLocator`、`AttemptRef`、`JobPayloadV1`、`SourceExcerpt`、`ActiveScope`、`VersionDecision`，知识库 / 文档 / 版本视图；端口 `ContentReader`、`ContentMaintenance`、`VersionJudgePort`、`PublishPort`、`VersionStatusPort` |
+| `ingestion.py` | `chunk_id_for`、`ParsedPage` / `ParsedContent`、`UploadAcceptedResponse`、`JobStatusView`、`TextChunk`、`ChunkPolicy`；端口 `DocumentParser`、`Chunker`、`OcrPort`、`VisionPort`，异常 `RecognitionUnavailable` |
+| `retrieval.py` | `SearchEntry`、`Evidence`、`CitationView`、`ConfigFingerprint`、`GenerationRef` / `GenerationView`、`ValidationReport`、`MigrationLogEntry`、`EmbeddingMigrationView`、`RetrievalQuerySettings`、`IndexBuildSettings`、`RetrievalSettingsView`、`IndexRebuildPlan`；端口 `IndexWritePort`、`IndexCleanupPort`、`GenerationPort`、`RetrievalPort` |
+| `qa.py` | `ConversationView` / `ConversationPage`、`ConversationRenameInput`、`MessageView` / `MessagePage`、`StageEvent` |
 
-## 3. 变更流程
+目录内的依赖方向：
 
-1. 谁产出谁定义：改动只发生在**生产方模块**的契约文件里。
-2. PR 里 @ 所有调用方评审；调用方在自己分支上同步适配。
-3. 兼容优先：只增可选字段；改名/改形状/改语义必须与全部调用方共同评审。
-4. 与 `devtools/compat` 的关系：模块契约统一定稿后，把该模块加进
-   `devtools/compat/loader.py` 的 `ADOPTED_REAL_MODULES` 并删除对应镜像。
+```text
+common → identity → runtime → models → knowledge → retrieval
+errors 被 runtime / models 引用；ingestion 与 qa 只依赖 common / enums（ingestion 另用 identity 的 AuthContext）
+```
 
-## 4. 单元测试
+## 3. 几个关键形状
+
+- **`JobPayloadV1`**：所有后台任务的载荷。按 `job_type` 校验必填的归属字段（入库需要文档与版本，清理 / 迁移 / 重建只需要知识库），拒绝未知字段。
+- **`UploadAcceptedResponse`**：上传受理结果。`job_status` 为 `QUEUED`（新任务）或 `SKIPPED`（幂等命中）；`note` 是给用户的说明。
+- **`RetrievalQuerySettings` / `IndexBuildSettings`**：工作区的查询期与索引期参数，前者保存即生效，后者需要重建索引。
+- **`DomainError`**：业务错误的统一载体，`code` 决定 HTTP 状态；`retryable=True` 的错误会让后台任务自动重试。
+
+## 4. 修改注意
+
+- 这些类型被多个模块引用，改动会影响所有使用方：新增尽量只加可选字段；改名或改语义要同步修改全部使用处，编译期由 `ruff` 与测试兜底。
+- 新增错误码要同时补 `ERROR_HTTP_STATUS` 映射；需要向客户端公开 `details` 字段的，登记到 `ERROR_DETAILS_WHITELIST`。
+- 与任务相关的枚举值有对应的分发逻辑（`app/jobs.py`、`PostgresJobControl.claim`），新增时一并处理。
+
+## 5. 测试
 
 ```powershell
-uv run --frozen pytest src/pyknora/contracts
+uv run pytest src/pyknora/contracts
 ```

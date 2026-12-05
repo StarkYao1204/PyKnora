@@ -1,50 +1,47 @@
-# test-fixtures · 共享测试数据（只读、版本化）
+# test-fixtures · 共享测试数据
 
-> 归属：D 维护；改动影响所有域，PR 需通知 A/B/C。
-> 规则：**只读、已脱敏、有版本、有许可说明。** 不放置真实客户数据与本地产物。
+只读、合成、带版本与校验清单的测试数据，供单元测试与 `pyknora.devtools` 的种子工具使用。全部为人工构造的样本，不含任何真实客户数据。
 
 ## 1. 目录
 
-| 目录 | 内容 | 使用方 |
+| 目录 | 内容 | 状态 |
 | --- | --- | --- |
-| `documents/` | PDF/DOCX/TXT/MD/HTML 与扫描件；损坏、空文件、超大边界 | B/C/D |
-| `web/` | 许可网页快照；robots 禁止、重定向内网、环回地址 | B/D |
-| `tenants/` | 双租户、三角色、同人跨租户不同角色、撤权账号 | A/B/C/D |
-| `eval/` | 问答集与标注（问题、期望文档、期望引用、期望拒答） | D/C |
-| `migration/` | WeKnora 脱敏样本与差异清单 | B/D |
+| `documents/` | TXT / MD 样本与边界样本，附 `manifest.json` 校验清单 | 已有数据 |
+| `tenants/` | `tenants_v1.json`：双工作区、两角色的账号 / 成员关系种子 | 已有数据 |
+| `eval/` | 评测集 | 预留，空 |
+| `migration/` | 存量数据迁移样本 | 预留，空 |
+| `web/` | 网页快照 | 预留，空 |
 
-## 2. 基准集要求（架构 §11.2）
+### documents/
 
-- 覆盖企业制度、技术手册、合规网页、扫描 PDF。
-- 用例：单文档事实、多轮指代、跨段落、多文档冲突、无证据、越权。
-- 扫描样本按 **初检通过 / 失败降级 / 低质降级 / 复核不通过** 标注，分路径报告误准入、降级命中、页码关联与入库结果。
+| 文件 | 用途 |
+| --- | --- |
+| `reimbursement_policy_v1.txt` | 差旅报销制度 v1，正常入库样本 |
+| `reimbursement_policy_v2.txt` | 同一制度 v2（部分数值不同），版本覆盖样本 |
+| `tech_manual_v1.md` | 技术手册，Markdown 标题结构样本 |
+| `empty.txt` | 0 字节，空文件边界 |
+| `invalid_utf8.txt` | 非法 UTF-8 字节序列，编码错误边界 |
+| `manifest.json` | 清单：每个样本的路径、类型、SHA-256、大小与预期结果 |
 
-## 3. 数据约定
+### tenants/
 
-- 脱敏：人名、邮箱、手机号、公司名替换为合成值；原件元数据剥离。
-- 许可：`web/` 每个快照记录来源 URL、抓取时间、许可/使用条款。
-- 版本：每目录一个 `VERSION` 或清单；场景测试锁定版本。
-- 体积：单文件 ≤ 5MB；大文件用脚本生成或外链说明。
+`tenants_v1.json`（数据集版本 `v2`）描述两个工作区，以及各自的管理员、普通用户和被停用成员；一个账号只属于一个工作区。由 `pyknora.devtools.seeds.tenants` 载入并校验这些不变量。
 
-## 4. 命名
+## 2. 谁在用
 
-```text
-documents/pdf/contract_v1_text.pdf
-documents/pdf/scan_low_quality_v1.pdf
-documents/broken/truncated.pdf
-web/example_com/article_2026-01.html.json
-eval/qa_set_v1.jsonl
-migration/weknora_sample_v1.jsonl
+- `src/pyknora/modules/ingestion/tests/`：解析与切片测试读取 `documents/`。
+- `src/pyknora/devtools/seeds/fixtures.py`：读取 `documents/` 并按清单校验哈希。
+- `src/pyknora/devtools/seeds/tenants.py`：读取 `tenants/`。
+
+载入种子数据：
+
+```powershell
+uv run python -m pyknora.devtools.seeds.tenants --mode memory              # 校验并载入内存 Fake
+uv run python -m pyknora.devtools.seeds.tenants --mode api --base-url http://127.0.0.1:8000   # 经 REST API 写入
 ```
 
-## 5. 更新流程
+## 3. 约定
 
-1. 说明新增/替换的样本与影响场景。
-2. 更新清单与版本号。
-3. 通知 A/B/C；评测集变更附基线指标变化。
-4. 场景失败先判定数据问题还是实现回归，不得直接放宽断言。
-
-## 6. 验收标准
-
-- 样本可追溯到来源与许可；不含真实个人信息。
-- 固定版本下测试可重复通过。
+- `.gitattributes` 把 `test-fixtures/**` 标记为不做换行转换：清单里的 SHA-256 依赖原始字节，任何平台检出都必须保持一致。
+- 修改或新增样本后同步更新 `manifest.json` 的哈希与大小。
+- 只放合成数据；需要大体积边界（如超过上传上限）时用脚本在测试内生成，不提交大文件。

@@ -1,35 +1,46 @@
 # mocks · 外部服务 HTTP 替身
 
-> 归属：D 维护；与真实端口**同构**：相同路径、响应结构、错误码口径。
-> 用途：单测与集成测试的可重复外部依赖；不模拟未定义行为。
+给集成测试提供可重复的外部依赖，不访问真实网络。只用于开发与测试，生产环境禁止加载。
 
-## 1. 服务清单
+## 1. 现状
 
-| 目录 | 模拟对象 | 必须覆盖 |
+| 目录 | 模拟对象 | 状态 |
 | --- | --- | --- |
-| `deepseek/` | 聊天补全（流式，`ChatDeepSeek` 兼容） | 正常分片、超时、限流、鉴权失败、中途断开、取消 |
-| `embeddings/` | 云 Embedding | 正常批量、维度不符、批量顺序、空输入 |
-| `rerank/` | 云 Rerank | 正常评分、候选缺失、评分越界/非有限、异常载荷 |
-| `ocr/` | 云 OCR | 直通、低质、失败、空白页、页码映射 |
-| `vision/` | 云多模态 | 成功、失败、复核不通过、超时 |
+| `embeddings/` | OpenAI 兼容的 Embedding 服务 | 已实现 |
+| `deepseek/` | 聊天补全 | 预留，未实现 |
+| `ocr/` | 云 OCR | 预留，未实现 |
+| `rerank/` | 云 Rerank | 预留，未实现 |
+| `vision/` | 云多模态 | 预留，未实现 |
 
-## 2. 约定
+OCR 在系统里由本地 RapidOCR 承担，Chat / Rerank / Vision 在测试中用进程内的离线替身（`provider=mock`），因此后四个目录目前没有内容。
 
-- 响应结构与 `contracts/*.py` 对应 DTO 一致；错误使用 `01` 的错误码（`RATE_LIMITED`、`UPSTREAM_TIMEOUT` 等）。
-- 支持按请求头/参数选择场景（如 `X-Mock-Scenario: timeout`）。
-- 记录脱敏请求日志，供断言“是否调用、调用几次”。
-- 不返回随机内容；变化由场景参数指定。
-- OCR/Vision 只接收单页图像，用于验证出站最小化。
-- Embedding 返回 `EmbeddingBatch{model_config_id,dimension,vectors}`；Rerank 返回带 `chunk_id/rank` 的候选。
+## 2. Embedding 替身
 
-## 3. 启动
+实现在 `src/pyknora/devtools/mocks/embeddings.py`，本目录的 `embeddings/app.py` 是独立进程的启动入口。向量由文本与配置 ID 确定性生成，同样的输入永远得到同样的向量。
 
-```powershell
-docker compose -f docker/docker-compose.test.yml up -d mocks
+| 接口 | 说明 |
+| --- | --- |
+| `GET /health` | 存活检查 |
+| `POST /v1/probe` | 模拟连通性探测，返回向量维度 |
+| `POST /v1/embeddings` | 模拟批量向量化，按输入顺序返回 |
+| `GET /admin/stats` | 调用次数与最近事件，供断言「是否调用、调用几次」 |
+| `POST /admin/reset` | 清空计数 |
+
+用请求头 `X-Mock-Scenario` 选择场景，默认 `ok`；可选 `auth_failed`、`timeout`、`rate_limited`、`empty_input`、`dim_mismatch`（配合 `X-Mock-Target-Dim` 指定不一致的维度）。响应结构与错误码口径和真实接口一致。
+
+## 3. 使用方式
+
+集成测试在进程内直接创建应用并挂到一个空闲端口，不需要单独启动：
+
+```python
+from pyknora.devtools.mocks.embeddings import create_mock_embeddings_app
+app = create_mock_embeddings_app(default_dim=8)
 ```
 
-## 4. 验收标准
+`s02`、`s04`、`s05`、`s06`、`s07` 的真实 PostgreSQL 场景都这样使用它。需要独立进程时：
 
-- 每个 mock 至少“成功 + 一种失败”。
-- 字段变更必须与 `contracts` 同步。
-- mock 模式下集成测试结果可重复。
+```powershell
+uv run uvicorn mocks.embeddings.app:app --port 8001
+```
+
+没有为 mocks 提供 compose 服务。

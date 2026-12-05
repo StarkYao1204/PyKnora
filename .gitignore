@@ -34,4 +34,5 @@ frontend/.vite/
 
 # Celery beat 运行时文件
 celerybeat-schedule*
+**/.celerybeat-schedule*
 celerybeat.pid

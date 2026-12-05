@@ -38,7 +38,18 @@ class InlineQueue:
         self._runtime = runtime
 
     async def enqueue(self, payload: JobPayloadV1) -> None:
-        await self._runtime.run(payload)
+        try:
+            await self._runtime.run(payload)
+        except DomainError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 与 CeleryQueue 同口径：任何执行故障都收敛成可重试错误
+            # 进程内执行同样是「投递」的一部分。不收敛的话调用方拿到的是裸异常（500），
+            # 而任务与版本已经落库却没人推进，永远停在「排队中」。
+            raise DomainError(
+                ErrorCode.QUEUE_UNAVAILABLE,
+                "任务在进程内执行失败，请稍后重试。",
+                retryable=True,
+            ) from exc
 
 
 class CeleryQueue:

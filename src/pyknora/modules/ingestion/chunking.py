@@ -10,7 +10,8 @@
   「一段就是一行」，只按行数限制会让一整篇文档落进一个切片——问答时一条证据就是整篇文档，
   既撑爆上下文，引用定位也失去意义。所以默认同时启用字符预算；
 - 超过预算的单行按字符切，优先在句末标点处断开；
-- 相邻切片之间保留一段重叠（行数口径 ``chunk_overlap``，或字符口径 ``max_chars // 8``），
+- 相邻切片之间保留一段重叠：字符预算开启时按字符口径收 ``max_chars // 8`` 个字符，
+  ``chunk_overlap`` 行是重叠的下限；预算关闭时按 ``chunk_overlap`` 行重叠，
   避免答案恰好落在切口上。
 
 chunk_id 不在这层算：TextChunk 契约只有 chunk_no，映射成 SourceRef 时才用 uuid5 稳定推导。
@@ -84,7 +85,12 @@ def _units(lines: list[str], policy: ChunkPolicy) -> list[Unit]:
 
 
 def _pack(units: list[Unit], policy: ChunkPolicy) -> list[list[Unit]]:
-    """把最小单位依次装进切片：不超过行数上限；启用字符预算时累积到预算即断片。"""
+    """把最小单位依次装进切片：不超过行数上限；启用字符预算时累积到预算即断片。
+
+    相邻切片的重叠：字符预算开启时先按字符口径（``max_chars // 8``）从本片尾部往前收；
+    ``chunk_overlap``（行）是重叠的下限——管理员明确要求重叠 N 行时至少带上 N 行，
+    默认值 0 不改变原有行为。预算关闭时才纯按行数口径重叠。
+    """
     budget = policy.max_chars
     overlap_chars = budget // 8 if budget > 0 else 0
     packed: list[list[Unit]] = []
@@ -112,6 +118,8 @@ def _pack(units: list[Unit], policy: ChunkPolicy) -> list[list[Unit]]:
             ):
                 next_start -= 1
                 carried += len(units[next_start][1]) + 1
+            if policy.chunk_overlap > 0:
+                next_start = min(next_start, end - policy.chunk_overlap)
         else:
             next_start = end - policy.chunk_overlap
         start = max(next_start, start + 1)

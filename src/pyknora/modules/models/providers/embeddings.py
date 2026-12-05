@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable, Sequence
 from hashlib import shake_256
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -9,10 +10,13 @@ from uuid import UUID
 
 import httpx
 
+from pyknora.contracts.errors import DomainError, ErrorCode
 from pyknora.contracts.models import EmbeddingBatch, EmbeddingMigrationPlan
 
 if TYPE_CHECKING:
     from pyknora.contracts.identity import AuthContext
+
+logger = logging.getLogger(__name__)
 
 
 class EmbeddingRuntime(Protocol):
@@ -98,11 +102,7 @@ async def _embed_openai_compatible(runtime: Any, texts: Sequence[str]) -> Embedd
                 )
                 resp.raise_for_status()
             except httpx.HTTPStatusError as exc:
-                # 把上游错误体带出来，避免只看到“400 Bad Request”无法定位。
-                detail = exc.response.text[:500]
-                raise ValueError(
-                    f"Embedding 接口返回 {exc.response.status_code}：{detail}"
-                ) from exc
+                raise _upstream_error("Embedding", exc) from exc
             payload = resp.json()
             items = sorted(payload["data"], key=lambda item: item.get("index", 0))
             batch_vectors = [[float(v) for v in item["embedding"]] for item in items]
@@ -125,6 +125,28 @@ async def _embed_openai_compatible(runtime: Any, texts: Sequence[str]) -> Embedd
 # 单批条数与字符预算：兼顾 DashScope 的 10 条 / 8192 token 限制与其他兼容服务。
 _EMBED_BATCH_MAX_ITEMS = 10
 _EMBED_BATCH_MAX_CHARS = 6_000
+
+
+def _upstream_error(kind: str, exc: httpx.HTTPStatusError) -> DomainError:
+    """上游返回非 2xx：限流与服务端故障可重试，其余是请求本身的问题。
+
+    包成普通的 ValueError 会丢失状态码，失败分类只能一律判成永久失败——批量入库撞上
+    限流（429）时任务会直接判死。上游的错误体可能带密钥片段，只进日志，不进给用户的文案。
+    """
+    status = exc.response.status_code
+    detail = exc.response.text[:500]
+    if status == 429 or status >= 500:
+        logger.warning("%s 接口返回 %s：%s", kind, status, detail)
+        return DomainError(
+            ErrorCode.UPSTREAM_UNAVAILABLE,
+            f"{kind} 服务暂时不可用（HTTP {status}）",
+            retryable=True,
+        )
+    logger.warning("%s 接口拒绝了请求（HTTP %s）：%s", kind, status, detail)
+    return DomainError(
+        ErrorCode.UPSTREAM_BAD_RESPONSE,
+        f"{kind} 服务拒绝了请求（HTTP {status}），请检查模型配置",
+    )
 
 
 def _batches(texts: Sequence[str]) -> list[list[str]]:

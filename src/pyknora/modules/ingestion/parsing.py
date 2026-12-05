@@ -119,9 +119,13 @@ def detect_format(raw: bytes) -> FileFormat:
 
 
 def _decode_text(raw: bytes) -> str:
-    """UTF-8 解码；失败时给出明确的中文错误类型与出错字节位置。"""
+    """UTF-8 解码（自动去掉 BOM）；失败时给出明确的中文错误类型与出错字节位置。
+
+    Windows 记事本保存的「UTF-8 含 BOM」文件首字符是 U+FEFF：不去掉的话它会混进
+    正文与向量，第一行的 Markdown 标题也会因为前面多了这个字符而识别不到。
+    """
     try:
-        return raw.decode("utf-8")
+        return raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise ParseError(
             f"解析失败：文件不是合法 UTF-8 编码（UnicodeDecodeError：字节 {exc.start} 处解码失败）"
@@ -197,7 +201,7 @@ def _parse_docx(raw: bytes) -> str:
 
 def _parse_html(raw: bytes) -> str:
     """HTML：优先 trafilatura 提正文，失败退回去标签。"""
-    decoded = raw.decode("utf-8", errors="replace")
+    decoded = raw.decode("utf-8-sig", errors="replace")
     extracted: str | None = None
     try:
         import trafilatura
@@ -260,8 +264,9 @@ class FileParser(DocumentParser):
 
         file_format = detect_format(raw)
         pages: list[ParsedPage] = []
+        notes: list[str] = []
         if file_format == "pdf":
-            text, pages = await self._parse_pdf(ctx, raw, report)
+            text, pages, notes = await self._parse_pdf(ctx, raw, report)
         elif file_format == "image":
             text, source = await self._recognize(ctx, raw, page_no=1, report=report)
             pages = [ParsedPage(page_no=1, text=text, char_start=0, recognition=source)]
@@ -281,6 +286,7 @@ class FileParser(DocumentParser):
             source_type=source_type,
             line_count=len(text.splitlines()),
             pages=pages,
+            notes=notes,
         )
 
     async def _parse_pdf(
@@ -288,31 +294,53 @@ class FileParser(DocumentParser):
         ctx: AuthContext,
         raw: bytes,
         report: Callable[[IngestStage], Awaitable[None]] | None,
-    ) -> tuple[str, list[ParsedPage]]:
-        """PDF 逐页解析：文字层足够就用原生，否则渲染成图片走识别降级。"""
+    ) -> tuple[str, list[ParsedPage], list[str]]:
+        """PDF 逐页解析：文字层足够就用原生，否则渲染成图片走识别降级。
+
+        识别不可用或没有结果时保留已有的原生文字——一句话的短页（结尾页、分隔页、
+        版权页）不该因为没配 OCR 就整页丢失。整页没有任何文字的（空白页，或没配识别的
+        扫描页）只能跳过，但会把页号记进提示，随任务详情告诉用户，而不是只在日志里留一行。
+        """
         document = _open_pdf(raw)
+        total = len(document)
         pages: list[ParsedPage] = []
         parts: list[str] = []
+        skipped: list[int] = []
         cursor = 0
         try:
-            for index in range(len(document)):
+            for index in range(total):
                 page_no = index + 1
+                page = None
+                native = ""
                 try:
                     page = document[index]
                     native = _pdf_native_text(page, page_no)
-                    if valid_char_count(native) >= self._min_valid_chars:
-                        text, source = native, RecognitionSource.NATIVE
-                    else:
+                except Exception as exc:  # noqa: BLE001 - 文字层读不出就走识别
+                    logger.warning("PDF 第 %s 页文字层提取失败，改为识别：%s", page_no, exc)
+
+                if valid_char_count(native) >= self._min_valid_chars:
+                    text, source = native, RecognitionSource.NATIVE
+                elif page is None:
+                    skipped.append(page_no)
+                    continue
+                else:
+                    try:
                         image = _render_pdf_page(page, page_no)
                         text, source = await self._recognize(
                             ctx, image, page_no=page_no, report=report
                         )
-                except Exception as exc:  # noqa: BLE001 - 单页失败不拖垮整篇
-                    logger.warning(
-                        "PDF 第 %s 页解析失败，已跳过该页：%s", page_no, exc, exc_info=True
-                    )
-                    continue
+                    except Exception as exc:  # noqa: BLE001 - 识别不了：有原生文字就留着
+                        if native.strip():
+                            logger.warning("PDF 第 %s 页识别失败，保留原生文字：%s", page_no, exc)
+                            text, source = native.strip(), RecognitionSource.NATIVE
+                        else:
+                            logger.warning(
+                                "PDF 第 %s 页没有任何可提取的文字，已跳过：%s", page_no, exc
+                            )
+                            skipped.append(page_no)
+                            continue
                 if not text:
+                    skipped.append(page_no)
                     continue
                 pages.append(
                     ParsedPage(page_no=page_no, text=text, char_start=cursor, recognition=source)
@@ -327,7 +355,13 @@ class FileParser(DocumentParser):
             raise ParseError(
                 "解析 PDF 失败：整篇没有可提取的文字层；扫描页需要 OCR 或多模态模型，请先配置后重试"
             )
-        return _PAGE_SEPARATOR.join(parts), pages
+        notes: list[str] = []
+        if skipped:
+            notes.append(
+                f"PDF 共 {total} 页，第 {'、'.join(str(no) for no in skipped)} 页"
+                "没有可提取的文字（空白页，或未配置 OCR / 多模态的扫描页），已跳过。"
+            )
+        return _PAGE_SEPARATOR.join(parts), pages, notes
 
     async def _recognize(
         self,

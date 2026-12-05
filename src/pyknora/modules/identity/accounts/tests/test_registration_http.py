@@ -73,6 +73,10 @@ async def test_register_admin_checks_the_code(client) -> None:
     wrong = await _register_admin(client, code="nope")
     assert wrong.status_code == 403
     assert wrong.json()["error"]["code"] == "ADMIN_CODE_INVALID"
+    # 含非 ASCII 字符的验证码：compare_digest 对 str 会抛 TypeError，应按字节比较后同样返回 403。
+    unicode_code = await _register_admin(client, code="中文验证码")
+    assert unicode_code.status_code == 403, unicode_code.text
+    assert unicode_code.json()["error"]["code"] == "ADMIN_CODE_INVALID"
     created = await _register_admin(client)
     assert created.status_code == 201, created.text
     assert created.json()["data"]["user"]["username"] == "root.admin"

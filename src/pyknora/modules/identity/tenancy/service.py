@@ -90,6 +90,16 @@ class TenancyService:
         if not ctx.is_admin:
             raise forbidden()
 
+    async def is_enabled_member(self, workspace_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+        """账号是否是该工作区里启用的成员。
+
+        供别的入口做归属校验（例如管理员替某个成员建个人知识库时），
+        避免把资源挂到一个不存在或已停用的账号上。
+        """
+        async with self._tx() as session:
+            member = await self._members.get(session, workspace_id, user_id)
+        return member is not None and member.enabled
+
     async def list_workspaces(
         self, principal: AuthPrincipal, limit: int, cursor: str | None
     ) -> Page[WorkspaceView]:

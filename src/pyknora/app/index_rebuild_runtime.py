@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from sqlalchemy import update
 from sqlalchemy.orm import sessionmaker
 
+from pyknora.app.migration_runtime import fail_plan_candidate
 from pyknora.contracts.enums import EmbeddingMigrationStatus, JobStatus, JobType
 from pyknora.contracts.errors import DomainError, ErrorCode
 from pyknora.contracts.identity import AuthContext, AuthzPort
@@ -134,4 +135,5 @@ class IndexRebuildRuntime:
                     updated_at=now,
                 )
             )
+            await fail_plan_candidate(db, payload.target_id)
             await db.commit()

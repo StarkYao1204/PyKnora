@@ -180,10 +180,13 @@ async def _login(client: httpx.AsyncClient, username: str, password: str) -> dic
     return {"X-CSRF-Token": response.json()["data"]["csrf_token"]}
 
 
-async def _create_kb(client, ws, headers, name: str) -> str:
+async def _create_kb(client, ws, headers, name: str, *, owner: str | None = None) -> str:
+    body = {"name": name, "description": "S5"}
+    if owner is not None:
+        body["owner_user_id"] = owner
     response = await client.post(
         f"/api/v1/workspaces/{ws}/knowledge-bases",
-        json={"name": name, "description": "S5"},
+        json=body,
         headers=headers,
     )
     assert response.status_code == 201, response.text
@@ -263,7 +266,25 @@ async def test_delete_document_and_kb_reclaims_storage_idempotently() -> None:
             ) as client:
                 headers = await _login(client, env.admin_name, ADMIN_PASS)
                 kb = await _create_kb(client, env.ws, headers, f"S5库-{env.tag}")
-                other_kb = await _create_kb(client, env.ws, headers, f"S5对照库-{env.tag}")
+                # 一个成员只能有一个个人库：对照库归属另一个成员（用户名带 s5_ 前缀，随清理一起删）。
+                r_other = await client.post(
+                    f"/api/v1/workspaces/{env.ws}/members/create-user",
+                    json={
+                        "username": f"s5_other_{env.tag}",
+                        "display_name": "S5 Other",
+                        "password": ADMIN_PASS,
+                        "role": "USER",
+                    },
+                    headers=headers,
+                )
+                assert r_other.status_code == 201, r_other.text
+                other_kb = await _create_kb(
+                    client,
+                    env.ws,
+                    headers,
+                    f"S5对照库-{env.tag}",
+                    owner=r_other.json()["data"]["user"]["user_id"],
+                )
                 dropped = await _upload(
                     client,
                     env.ws,

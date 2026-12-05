@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
@@ -34,6 +35,7 @@ from pyknora.modules.qa.events import (
     CITATIONS,
     DONE,
     ERROR,
+    ERROR_MESSAGE,
     META,
     STAGE,
     encode_sse,
@@ -42,6 +44,8 @@ from pyknora.modules.qa.service import stream_events
 from pyknora.modules.qa.workspace_settings import read_workspace_settings
 from pyknora.shared.web.dependencies import current_context, get_authz, require_csrf
 from pyknora.shared.web.errors import invalid_request, not_found
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/qa", tags=["qa"])
 
@@ -258,6 +262,7 @@ async def ask(
     request: Request,
     ctx: Annotated[AuthContext, Depends(current_context)],
     authz: Annotated[AuthzPort, Depends(get_authz)],
+    _: Annotated[None, Depends(require_csrf)],
 ):
     """授权问答：stream=false 同步聚合；stream=true 返回 SSE。"""
     container = request.app.state.container
@@ -314,16 +319,14 @@ async def ask(
         yield STAGE, dict(_STAGE_RETRIEVING)
         try:
             evidence, no_evidence_code = await retrieve()
-        except Exception as exc:  # noqa: BLE001 - 检索失败走统一错误终态
+        except Exception:  # noqa: BLE001 - 检索失败走统一错误终态；原文只进日志
+            logger.exception("问答检索失败：run_id=%s", run_id)
             await persist("FAILED", "", [], "NONE", None)
             yield (
                 ERROR,
                 {
                     "run_id": str(run_id),
-                    "error": {
-                        "code": "DEPENDENCY_UNAVAILABLE",
-                        "message": str(exc) or type(exc).__name__,
-                    },
+                    "error": {"code": "DEPENDENCY_UNAVAILABLE", "message": ERROR_MESSAGE},
                 },
             )
             return
@@ -351,6 +354,9 @@ async def ask(
         async def sse_generator():
             sequence = 0
             final_status = "FAILED"
+            error_message: str | None = None
+            # 是否已经发出 done / error 终态事件：没发就断开，说明是客户端断连或生成被取消。
+            terminal_sent = False
             partial = ""
             try:
                 async for event, data in events():
@@ -358,14 +364,17 @@ async def ask(
                     if event == "delta":
                         partial += str(data.get("text") or "")
                     elif event == DONE:
+                        terminal_sent = True
                         final_status = str(data.get("status", "COMPLETED"))
                     elif event == ERROR:
+                        terminal_sent = True
                         final_status = "FAILED"
+                        error_message = str((data.get("error") or {}).get("message") or "")
                     yield encode_sse(event, data, sequence)
             finally:
                 registry.discard(run_id)
-                # 断连兜底：SSE 在 done 之前被取消时，助手消息不能长期停在 RUNNING。
-                if final_status == "FAILED":
+                if not terminal_sent:
+                    # 断连兜底：SSE 在 done 之前被取消时，助手消息不能长期停在 RUNNING。
                     async with container.session_factory() as db:
                         await repository.finish_if_running(
                             db,
@@ -376,7 +385,8 @@ async def ask(
                         )
                         await db.commit()
                     final_status = "CANCELLED"
-                await _finish_run(container, ctx, run_id, final_status)
+                # 依赖故障（已发出 error 事件）记 FAILED；只有断连 / 取消才记 CANCELLED。
+                await _finish_run(container, ctx, run_id, final_status, error_message=error_message)
 
         return StreamingResponse(
             sse_generator(),

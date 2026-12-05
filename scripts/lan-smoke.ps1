@@ -1,10 +1,11 @@
 ﻿<#
 .SYNOPSIS
-    局域网冒烟：按 S3 权限口径验证「登录 → 建库 → 建号 / 注册审核 → 上传 → 后台入库 → 检索 → 归属隔离」。
+    局域网冒烟：按现行权限口径验证「登录 → 建号 / 注册审核 → 建个人库 → 上传 → 后台入库 → 检索 → 归属隔离」。
 .DESCRIPTION
     经 nginx（HTTP）走真实 API 与真实 Celery Worker，逐项打印 PASS / FAIL；任一失败退出码为 1。
-    覆盖：管理员登录、建库、建普通用户、访客注册（待审 → 登录被拒 → 审核通过 → 登录成功）、
-    普通用户上传与轮询、本人可检索、跨用户不可见（引用不得指向对方文档）、
+    覆盖：管理员登录、建普通用户、访客注册（待审 → 登录被拒 → 审核通过 → 登录成功）、
+    管理员替成员建个人知识库（一个成员一个库）、成员在自己库上传与轮询、本人可检索、
+    他人库不可见（上传 / 检索一律 404）、
     普通用户建库被拒（仅管理员）、重复上传幂等 200 / SKIPPED。
     注册限流按来源地址生效：同一地址 5 分钟内最多 5 次注册尝试，超限时该段记为跳过。
 .EXAMPLE
@@ -138,12 +139,6 @@ try {
     $script:wsId = [string]$r.json.data.items[0].workspace_id
     Write-Ok "工作区 $($script:wsId)"
 
-    Write-Step "3. 管理员建库"
-    $kbBody = (@{ name = "LAN-Smoke-$tag"; description = "S3 权限口径冒烟" } | ConvertTo-Json -Compress)
-    $r = Invoke-Api -Method "POST" -Path "/workspaces/$($script:wsId)/knowledge-bases" `
-        -Body $kbBody -Csrf $adminCsrf -Jar $adminJar
-    if ($r.code -eq 201) { Write-Ok "建库 201" } else { Write-Bad "建库 → $($r.code) $($r.text)" }
-    $kbId = [string]$r.json.kb_id
 
     Write-Step "4. 管理员建普通用户 A"
     $userA = "smoke.a.$tag"
@@ -153,6 +148,16 @@ try {
     $r = Invoke-Api -Method "POST" -Path "/workspaces/$($script:wsId)/members/create-user" `
         -Body $createBody -Csrf $adminCsrf -Jar $adminJar
     if ($r.code -eq 201) { Write-Ok "建号 $userA → 201" } else { Write-Bad "建号 → $($r.code) $($r.text)" }
+    $userAId = [string]$r.json.data.user.user_id
+
+    # 一个成员只能有一个个人知识库：管理员替 A 建库并指定归属，A 只能往自己的库里上传。
+    $kbBody = (@{
+            name = "LAN-Smoke-$tag"; description = "局域网冒烟"; owner_user_id = $userAId
+        } | ConvertTo-Json -Compress)
+    $r = Invoke-Api -Method "POST" -Path "/workspaces/$($script:wsId)/knowledge-bases" `
+        -Body $kbBody -Csrf $adminCsrf -Jar $adminJar
+    if ($r.code -eq 201) { Write-Ok "替 A 建个人库 201" } else { Write-Bad "建库 → $($r.code) $($r.text)" }
+    $kbId = [string]$r.json.kb_id
 
     Write-Step "5. 访客自助注册 B → 待审 → 审核通过"
     $userB = "smoke.b.$tag"
@@ -203,18 +208,32 @@ try {
 
     Write-Step "7. 用户 B 上传 → 轮询任务"
     $docB = $null
+    $kbB = $null
     if ($userB) {
         $b = Connect-User $userB $MemberPass
         if ($b.result.code -eq 200) {
             $bCsrf = $b.csrf
             $bJar = $b.jar
-            $r = Invoke-Api -Method "POST" -Path "/workspaces/$($script:wsId)/knowledge-bases/$kbId/documents/upload" `
-                -Csrf $b.csrf -Jar $b.jar -Files @("file=@$fileB;type=text/plain")
-            if ($r.code -eq 201) { Write-Ok "B 上传 201" } else { Write-Bad "B 上传 → $($r.code) $($r.text)" }
-            $docB = [string]$r.json.document_id
-            $doneB = Wait-Ingest $b.csrf ([string]$r.json.job_id) $b.jar
-            if ($null -ne $doneB -and [string]$doneB.status -eq "SUCCEEDED") { Write-Ok "B 的任务 SUCCEEDED" }
-            else { Write-Bad "B 的任务未成功" }
+            # B 只能往自己的个人库上传：管理员替 B 建库并指定归属。
+            $userBId = [string]$approvedLogin.result.json.data.user.user_id
+            $kbBBody = (@{
+                    name = "LAN-Smoke-B-$tag"; description = "局域网冒烟"; owner_user_id = $userBId
+                } | ConvertTo-Json -Compress)
+            $r = Invoke-Api -Method "POST" -Path "/workspaces/$($script:wsId)/knowledge-bases" `
+                -Body $kbBBody -Csrf $adminCsrf -Jar $adminJar
+            if ($r.code -eq 201) { Write-Ok "替 B 建个人库 201" } else { Write-Bad "替 B 建库 → $($r.code) $($r.text)" }
+            $kbB = [string]$r.json.kb_id
+            if ($kbB) {
+                $r = Invoke-Api -Method "POST" -Path "/workspaces/$($script:wsId)/knowledge-bases/$kbB/documents/upload" `
+                    -Csrf $b.csrf -Jar $b.jar -Files @("file=@$fileB;type=text/plain")
+                if ($r.code -eq 201) { Write-Ok "B 上传 201（自己的库）" } else { Write-Bad "B 上传 → $($r.code) $($r.text)" }
+                $docB = [string]$r.json.document_id
+                $doneB = Wait-Ingest $b.csrf ([string]$r.json.job_id) $b.jar
+                if ($null -ne $doneB -and [string]$doneB.status -eq "SUCCEEDED") { Write-Ok "B 的任务 SUCCEEDED" }
+                else { Write-Bad "B 的任务未成功" }
+            } else {
+                Write-Bad "B 没有个人库，跳过上传"
+            }
         } else {
             Write-Bad "B 登录 → $($b.result.code)"
         }
@@ -229,14 +248,17 @@ try {
     $idsA = @()
     if ($r.code -eq 200) { $idsA = @($r.json.items | ForEach-Object { [string]$_.ref.document_id }) }
     if ($idsA -contains $docA) { Write-Ok "A 检索命中自己的文档" } else { Write-Bad "A 未检索到自己的文档（$($r.text)）" }
-    if ($docB) {
-        $qB = (@{ query = $markerB; kb_ids = @($kbId); top_k = 5 } | ConvertTo-Json -Compress)
+    if ($docB -and $kbB) {
+        # 他人的个人库按不存在处理：检索与上传都是 404，文档本身也不会出现在结果里。
+        $qB = (@{ query = $markerB; kb_ids = @($kbB); top_k = 5 } | ConvertTo-Json -Compress)
         $r = Invoke-Api -Method "POST" -Path "/workspaces/$($script:wsId)/retrieval/search" `
             -Body $qB -Csrf $aCsrf -Jar $aJar
-        $idsAB = @()
-        if ($r.code -eq 200) { $idsAB = @($r.json.items | ForEach-Object { [string]$_.ref.document_id }) }
-        if ($idsAB -notcontains $docB) { Write-Ok "A 检索 B 的文档无结果（归属过滤生效）" }
-        else { Write-Bad "A 检索到了 B 的文档（越权）" }
+        if ($r.code -eq 404) { Write-Ok "A 检索 B 的库 → 404（归属隔离生效）" }
+        else { Write-Bad "A 检索 B 的库应为 404，实际 $($r.code)" }
+        $r = Invoke-Api -Method "POST" -Path "/workspaces/$($script:wsId)/knowledge-bases/$kbB/documents/upload" `
+            -Csrf $aCsrf -Jar $aJar -Files @("file=@$fileB;type=text/plain")
+        if ($r.code -eq 404) { Write-Ok "A 往 B 的库上传 → 404" }
+        else { Write-Bad "A 往 B 的库上传应为 404，实际 $($r.code)" }
     }
 
     Write-Step "9. 管理员检索全部"
@@ -245,6 +267,14 @@ try {
     $idsAdmin = @()
     if ($r.code -eq 200) { $idsAdmin = @($r.json.items | ForEach-Object { [string]$_.ref.document_id }) }
     if ($idsAdmin -contains $docA) { Write-Ok "管理员检索到 A 的文档" } else { Write-Bad "管理员未检索到 A 的文档" }
+    if ($docB -and $kbB) {
+        $qAdminB = (@{ query = $markerB; kb_ids = @($kbB); top_k = 5 } | ConvertTo-Json -Compress)
+        $r = Invoke-Api -Method "POST" -Path "/workspaces/$($script:wsId)/retrieval/search" `
+            -Body $qAdminB -Csrf $adminCsrf -Jar $adminJar
+        $idsAdminB = @()
+        if ($r.code -eq 200) { $idsAdminB = @($r.json.items | ForEach-Object { [string]$_.ref.document_id }) }
+        if ($idsAdminB -contains $docB) { Write-Ok "管理员检索到 B 的文档" } else { Write-Bad "管理员未检索到 B 的文档" }
+    }
 
     Write-Step "10. 普通用户建库被拒（仅管理员）"
     $r = Invoke-Api -Method "POST" -Path "/workspaces/$($script:wsId)/knowledge-bases" `
@@ -291,14 +321,17 @@ try {
     [System.IO.File]::WriteAllText($fileD, "# 并发设备二`n$markerD", (New-Object System.Text.UTF8Encoding $false))
     $secondCsrf = $adminCsrf
     $secondJar = $adminJar
-    if ($userB) { $secondCsrf = $bCsrf; $secondJar = $bJar }
+    $secondKb = $kbId
+    if ($userB -and $kbB) { $secondCsrf = $bCsrf; $secondJar = $bJar; $secondKb = $kbB }
     $uploadPath = "$base/workspaces/$($script:wsId)/knowledge-bases/$kbId/documents/upload"
+    # 第二个客户端上传到自己的库（管理员时就是同一个库）。
+    $uploadPathSecond = "$base/workspaces/$($script:wsId)/knowledge-bases/$secondKb/documents/upload"
     $argsC = @("-s", "-o", $respC, "-w", "%{http_code}", "-X", "POST", "-c", $aJar, "-b", $aJar,
         "-H", ('"X-CSRF-Token: ' + $aCsrf + '"'),
         "-F", ('"file=@' + $fileC + ';type=text/plain"'), $uploadPath)
     $argsD = @("-s", "-o", $respD, "-w", "%{http_code}", "-X", "POST", "-c", $secondJar, "-b", $secondJar,
         "-H", ('"X-CSRF-Token: ' + $secondCsrf + '"'),
-        "-F", ('"file=@' + $fileD + ';type=text/plain"'), $uploadPath)
+        "-F", ('"file=@' + $fileD + ';type=text/plain"'), $uploadPathSecond)
     $started = Get-Date
     $pC = Start-Process -FilePath "curl.exe" -ArgumentList $argsC -NoNewWindow -PassThru
     $pD = Start-Process -FilePath "curl.exe" -ArgumentList $argsD -NoNewWindow -PassThru
@@ -323,7 +356,7 @@ try {
         $idsC = @($r.json.items | ForEach-Object { [string]$_.ref.document_id })
         if ($idsC -contains $docC) { Write-Ok "客户端一检索到自己的并发文档" }
         else { Write-Bad "客户端一未检索到并发文档（$($r.text)）" }
-        $qD = (@{ query = $markerD; kb_ids = @($kbId); top_k = 5 } | ConvertTo-Json -Compress)
+            $qD = (@{ query = $markerD; kb_ids = @($secondKb); top_k = 5 } | ConvertTo-Json -Compress)
         $r = Invoke-Api -Method "POST" -Path "/workspaces/$($script:wsId)/retrieval/search" `
             -Body $qD -Csrf $secondCsrf -Jar $secondJar
         $docD = [string]$jsonD.document_id

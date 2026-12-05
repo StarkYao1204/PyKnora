@@ -70,6 +70,9 @@ class SearchRequest(BaseModel):
     top_k: int | None = Field(default=None, ge=1, le=50)
     # hybrid（默认）：向量 ∪ 关键词融合；vector：仅向量一路，便于对照与回滚。
     mode: Literal["hybrid", "vector"] = "hybrid"
+    # 单次检索的阈值覆盖（调试 / 评测用）：不传就用工作区保存的值。
+    min_score: float | None = Field(default=None, ge=0, le=1)
+    rrf_min_score: float | None = Field(default=None, ge=0, le=1)
 
 
 class RetrievalTraceView(BaseModel):
@@ -107,14 +110,30 @@ async def authorized_search(
     container = request.app.state.container
     view = await _settings_service(request).get(ctx.workspace_id)
     query = view.query
+    overrides = {
+        field: value
+        for field, value in (
+            ("min_score", body.min_score),
+            ("rrf_min_score", body.rrf_min_score),
+        )
+        if value is not None
+    }
+    if overrides:
+        query = query.model_copy(update=overrides)
+
+    async def rewrite(text: str) -> str:
+        return await container.rewrite_query(ctx, text, [])
+
+    # 整份工作区检索参数交给容器：候选池、RRF k、两路权重、精排开关与预算都要生效，
+    # 与问答路径保持同一口径；只传 top_k 与两个阈值会让这些参数「保存了但不生效」。
     outcome = await container.authorized_search_with_trace(
         ctx,
         body.kb_ids,
         body.query,
         top_k=body.top_k or query.top_k,
-        min_score=query.min_score,
-        rrf_min_score=query.rrf_min_score,
+        settings=query,
         mode=body.mode or query.default_mode,
+        rewrite=rewrite if query.query_rewrite_enabled else None,
     )
     return SearchResponse(
         query=body.query,

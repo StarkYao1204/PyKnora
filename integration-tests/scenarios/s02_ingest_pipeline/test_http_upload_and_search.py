@@ -210,7 +210,7 @@ async def test_http_e2e_upload_idempotent_search_and_excerpt() -> None:
 
                 r_set = await client.put(
                     f"/api/v1/workspaces/{ws_id}/retrieval/settings",
-                    json={"top_k": 5, "min_score": 0.0},
+                    json={"query": {"top_k": 5, "min_score": 0.0}},
                     headers=headers,
                 )
                 assert r_set.status_code == 200, r_set.text
@@ -374,15 +374,6 @@ async def test_http_member_document_ownership_isolation() -> None:
                 )
                 assert r_act.status_code == 200, r_act.text
 
-                # 3. 管理员建知识库（建库仅管理员）
-                r_kb = await admin_client.post(
-                    f"/api/v1/workspaces/{ws_id}/knowledge-bases",
-                    json={"name": f"归属隔离库-{tag}", "description": "S3 真实 PG 用例"},
-                    headers=admin_headers,
-                )
-                assert r_kb.status_code == 201, r_kb.text
-                kb_id = r_kb.json()["kb_id"]
-
                 # 4. 管理员直接建普通用户 A（无需审核，建好即 ACTIVE）
                 r_a = await admin_client.post(
                     f"/api/v1/workspaces/{ws_id}/members/create-user",
@@ -433,6 +424,22 @@ async def test_http_member_document_ownership_isolation() -> None:
                 assert r_approve.status_code == 200, r_approve.text
                 assert r_approve.json()["data"]["status"] == "ACTIVE"
 
+                # 3. 管理员替 A、B 各建一个个人知识库（建库仅管理员；一个成员只有一个个人库）
+                kb_ids = {}
+                for owner_id, suffix in ((user_a_id, "a"), (user_b_id, "b")):
+                    r_kb = await admin_client.post(
+                        f"/api/v1/workspaces/{ws_id}/knowledge-bases",
+                        json={
+                            "name": f"归属隔离库-{suffix}-{tag}",
+                            "description": "S3 真实 PG 用例",
+                            "owner_user_id": owner_id,
+                        },
+                        headers=admin_headers,
+                    )
+                    assert r_kb.status_code == 201, r_kb.text
+                    kb_ids[suffix] = r_kb.json()["kb_id"]
+                kb_a, kb_b = kb_ids["a"], kb_ids["b"]
+
                 # 6. A、B 各上传一份内容互不重叠的文档（inline 队列：受理即在进程内完成）
                 # marker 取全随机串：两个文档不共享任何词元，避免关键词路顺带命中。
                 marker_a = f"owna{uuid.uuid4().hex[:10]}"
@@ -442,7 +449,7 @@ async def test_http_member_document_ownership_isolation() -> None:
                 ) as a_client:
                     a_headers = await _login(a_client, user_a_name, member_pass)
                     r_up_a = await a_client.post(
-                        f"/api/v1/workspaces/{ws_id}/knowledge-bases/{kb_id}/documents/upload",
+                        f"/api/v1/workspaces/{ws_id}/knowledge-bases/{kb_a}/documents/upload",
                         files={
                             "file": (
                                 "owna.txt",
@@ -461,7 +468,7 @@ async def test_http_member_document_ownership_isolation() -> None:
                 ) as b_client:
                     b_headers = await _login(b_client, user_b_name, member_pass)
                     r_up_b = await b_client.post(
-                        f"/api/v1/workspaces/{ws_id}/knowledge-bases/{kb_id}/documents/upload",
+                        f"/api/v1/workspaces/{ws_id}/knowledge-bases/{kb_b}/documents/upload",
                         files={
                             "file": (
                                 "ownb.txt",
@@ -481,7 +488,7 @@ async def test_http_member_document_ownership_isolation() -> None:
                     # B 自己的文档可能被弱命中，但 A 的文档绝不能出现在 B 的结果里）。
                     r_b_self = await b_client.post(
                         f"/api/v1/workspaces/{ws_id}/retrieval/search",
-                        json={"query": marker_b, "kb_ids": [kb_id], "top_k": 5},
+                        json={"query": marker_b, "kb_ids": [kb_b], "top_k": 5},
                         headers=b_headers,
                     )
                     assert r_b_self.status_code == 200, r_b_self.text
@@ -490,7 +497,7 @@ async def test_http_member_document_ownership_isolation() -> None:
                     ), r_b_self.text
                     r_b_other = await b_client.post(
                         f"/api/v1/workspaces/{ws_id}/retrieval/search",
-                        json={"query": marker_a, "kb_ids": [kb_id], "top_k": 5},
+                        json={"query": marker_a, "kb_ids": [kb_b], "top_k": 5},
                         headers=b_headers,
                     )
                     assert r_b_other.status_code == 200, r_b_other.text
@@ -498,16 +505,22 @@ async def test_http_member_document_ownership_isolation() -> None:
                         item["ref"]["document_id"] != doc_a_id for item in r_b_other.json()["items"]
                     ), r_b_other.text
                     r_b_doc_a = await b_client.get(
-                        f"/api/v1/workspaces/{ws_id}/knowledge-bases/{kb_id}/documents/{doc_a_id}",
+                        f"/api/v1/workspaces/{ws_id}/knowledge-bases/{kb_a}/documents/{doc_a_id}",
                         headers=b_headers,
                     )
                     assert r_b_doc_a.status_code == 404, r_b_doc_a.text
                     r_b_docs = await b_client.get(
-                        f"/api/v1/workspaces/{ws_id}/knowledge-bases/{kb_id}/documents",
+                        f"/api/v1/workspaces/{ws_id}/knowledge-bases/{kb_b}/documents",
                         headers=b_headers,
                     )
                     assert r_b_docs.status_code == 200
                     assert [doc["document_id"] for doc in r_b_docs.json()] == [doc_b_id]
+                    # B 连 A 的库都打不开（他人的个人库按不存在处理）
+                    r_b_kb_a_docs = await b_client.get(
+                        f"/api/v1/workspaces/{ws_id}/knowledge-bases/{kb_a}/documents",
+                        headers=b_headers,
+                    )
+                    assert r_b_kb_a_docs.status_code == 404, r_b_kb_a_docs.text
 
                 # 8. A 只检索得到自己的文档；看不到 B 的任务（任务按发起人可见）
                 async with httpx.AsyncClient(
@@ -516,7 +529,7 @@ async def test_http_member_document_ownership_isolation() -> None:
                     a_headers = await _login(a_client, user_a_name, member_pass)
                     r_a_self = await a_client.post(
                         f"/api/v1/workspaces/{ws_id}/retrieval/search",
-                        json={"query": marker_a, "kb_ids": [kb_id], "top_k": 5},
+                        json={"query": marker_a, "kb_ids": [kb_a], "top_k": 5},
                         headers=a_headers,
                     )
                     assert r_a_self.status_code == 200, r_a_self.text
@@ -525,7 +538,7 @@ async def test_http_member_document_ownership_isolation() -> None:
                     ), r_a_self.text
                     r_a_other = await a_client.post(
                         f"/api/v1/workspaces/{ws_id}/retrieval/search",
-                        json={"query": marker_b, "kb_ids": [kb_id], "top_k": 5},
+                        json={"query": marker_b, "kb_ids": [kb_a], "top_k": 5},
                         headers=a_headers,
                     )
                     assert r_a_other.status_code == 200, r_a_other.text
@@ -541,7 +554,7 @@ async def test_http_member_document_ownership_isolation() -> None:
                     # 9. 管理员检索与文档列表看到全部
                     r_adm_a = await admin_client.post(
                         f"/api/v1/workspaces/{ws_id}/retrieval/search",
-                        json={"query": marker_a, "kb_ids": [kb_id], "top_k": 5},
+                        json={"query": marker_a, "kb_ids": [kb_a], "top_k": 5},
                         headers=admin_headers,
                     )
                     assert r_adm_a.status_code == 200, r_adm_a.text
@@ -550,19 +563,22 @@ async def test_http_member_document_ownership_isolation() -> None:
                     ), r_adm_a.text
                     r_adm_b = await admin_client.post(
                         f"/api/v1/workspaces/{ws_id}/retrieval/search",
-                        json={"query": marker_b, "kb_ids": [kb_id], "top_k": 5},
+                        json={"query": marker_b, "kb_ids": [kb_b], "top_k": 5},
                         headers=admin_headers,
                     )
                     assert r_adm_b.status_code == 200, r_adm_b.text
                     assert any(
                         item["ref"]["document_id"] == doc_b_id for item in r_adm_b.json()["items"]
                     ), r_adm_b.text
-                    r_adm_docs = await admin_client.get(
-                        f"/api/v1/workspaces/{ws_id}/knowledge-bases/{kb_id}/documents",
-                        headers=admin_headers,
-                    )
-                    assert r_adm_docs.status_code == 200
-                    assert {doc["document_id"] for doc in r_adm_docs.json()} == {doc_a_id, doc_b_id}
+                    admin_docs = set()
+                    for admin_kb in (kb_a, kb_b):
+                        r_adm_docs = await admin_client.get(
+                            f"/api/v1/workspaces/{ws_id}/knowledge-bases/{admin_kb}/documents",
+                            headers=admin_headers,
+                        )
+                        assert r_adm_docs.status_code == 200
+                        admin_docs |= {doc["document_id"] for doc in r_adm_docs.json()}
+                    assert admin_docs == {doc_a_id, doc_b_id}
 
             # 清理本次测试数据（工作区 + 三个账号）
             async with session_scope(container.session_factory) as db:

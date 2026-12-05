@@ -19,7 +19,7 @@ from sqlalchemy import bindparam, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
 
-from pyknora.contracts.enums import ActorType, JobStatus
+from pyknora.contracts.enums import ActorType, JobStatus, JobType
 from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.knowledge import JobPayloadV1, VersionStatusPort
 from pyknora.modules.ingestion.failures import STUCK
@@ -28,6 +28,10 @@ from pyknora.modules.ingestion.tasks import make_attempt, version_ref_of
 from pyknora.shared.web.errors import invalid_state, not_found
 
 _STUCK_REASON = "运行中长时间没有心跳，被巡检判定为卡死"
+
+# 进度与候选代次记在计划表里的任务：重新执行等于从头再来，重试入口在「检索与索引」页，
+# 走任务重试只会得到一个没有计划可以推进的僵尸任务。
+_PLAN_JOB_TYPES = frozenset({JobType.MIGRATE_EMBEDDING.value, JobType.REBUILD_INDEX.value})
 
 
 @dataclass(frozen=True)
@@ -188,6 +192,9 @@ class JobMaintenance:
                 raise not_found("任务不存在。")
             if job.status != JobStatus.FAILED.value:
                 raise invalid_state("只有已失败的任务可以重试。")
+            job_type = job.payload.get("job_type") if isinstance(job.payload, dict) else None
+            if job_type in _PLAN_JOB_TYPES:
+                raise invalid_state("索引迁移 / 重建任务请在「检索与索引」页重新发起。")
             # 与巡检一样用数据库时钟，避免应用与数据库时钟偏差。
             now = _as_utc((await db.execute(select(func.now()))).scalar_one())
             payload = _stored_payload(job)

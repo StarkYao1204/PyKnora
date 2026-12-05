@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from uuid import uuid4
 
@@ -10,6 +11,7 @@ import pytest
 
 from pyknora.contracts.common import Ack
 from pyknora.contracts.enums import ActorType, IngestStage, JobStatus, JobType
+from pyknora.contracts.errors import DomainError
 from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.ingestion import ChunkPolicy
 from pyknora.contracts.knowledge import AttemptRef, JobPayloadV1
@@ -17,7 +19,7 @@ from pyknora.contracts.models import EmbeddingBatch
 from pyknora.devtools.fakes.index_write import FakeIndexWritePort
 from pyknora.modules.ingestion.assembly import MemoryUnitOfWork, RecordingVersionStatus
 from pyknora.modules.ingestion.chunking import TextChunker
-from pyknora.modules.ingestion.failures import PERMANENT, TRANSIENT
+from pyknora.modules.ingestion.failures import PERMANENT, TIMEOUT, TRANSIENT
 from pyknora.modules.ingestion.parsing import ParseError, TextParser
 from pyknora.modules.ingestion.tasks import (
     FAIL_RETRY,
@@ -433,3 +435,100 @@ async def test_failure_verdict_drives_version_status(verdict, expected_status, v
 
     assert outcome.retry_scheduled is expected_status
     assert [name for name, _ in status.calls] == version_calls
+
+
+# ── 修复回归 ──────────────────────────────────────────────────────────────
+
+
+async def test_transient_upstream_error_reschedules_instead_of_failing():
+    """Embedding 上游限流（retryable 的 DomainError）：任务排回队列重试，而不是直接判失败。"""
+    payload = _payload()
+    limited = DomainError(
+        "UPSTREAM_UNAVAILABLE", "Embedding 服务暂时不可用（HTTP 429）", retryable=True
+    )
+    deps, control, writer, status = _deps(
+        payload, model_provider=StubEmbeddingProvider(fail_with=limited)
+    )
+
+    outcome = await run_ingest_file(payload, deps, MemoryUnitOfWork())
+
+    assert outcome.status is JobStatus.FAILED
+    assert outcome.error_class == TRANSIENT
+    assert outcome.retry_scheduled is True and outcome.countdown > 0
+    assert outcome.next_payload is not None
+    assert outcome.next_payload.expected_attempt_no == 2
+    assert writer.store.list_entries(workspace_id=payload.workspace_id) == []
+    # 等待重试：版本回到排队中，而不是标成失败。
+    assert ("queued", payload.version_id) in status.calls
+    assert ("failed", payload.version_id) not in status.calls
+
+
+async def test_cancelled_attempt_is_recorded_as_timeout():
+    """协程在嵌入阶段被取消：先把任务与版本登记为超时失败，再把取消原样抛出。
+
+    ``except Exception`` 接不住 CancelledError；不登记的话任务会一直停在 RUNNING，
+    直到被巡检当作卡死重排。
+    """
+
+    class CancellingProvider:
+        async def embed_texts(self, ctx, texts, migration_plan=None):
+            raise asyncio.CancelledError()
+
+    payload = _payload()
+    deps, control, writer, status = _deps(payload, model_provider=CancellingProvider())
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_ingest_file(payload, deps, MemoryUnitOfWork())
+
+    assert control.finished == [(JobStatus.FAILED, "任务执行被中断（超时或进程取消），未完成")]
+    assert control.failures[-1]["error_class"] == TIMEOUT
+    assert ("failed", payload.version_id) in status.calls
+    assert writer.store.list_entries(workspace_id=payload.workspace_id) == []
+
+
+class NotedParser(TextParser):
+    """解析结果带提示（例如 PDF 有若干页没有可提取的文字）。"""
+
+    NOTE = "PDF 共 3 页，第 2 页没有可提取的文字，已跳过。"
+
+    async def parse(self, ctx, raw, source_type, *, report=None):
+        parsed = await super().parse(ctx, raw, source_type, report=report)
+        return parsed.model_copy(update={"notes": [self.NOTE]})
+
+
+async def test_parse_notes_are_reported_with_success():
+    """解析提示随成功一起交给任务详情，而不是只在日志里留一行。"""
+    payload = _payload()
+    deps, control, writer, status = _deps(payload, parser=NotedParser())
+
+    outcome = await run_ingest_file(payload, deps, MemoryUnitOfWork())
+
+    assert outcome.status is JobStatus.SUCCEEDED
+    assert control.finished == [(JobStatus.SUCCEEDED, NotedParser.NOTE)]
+
+
+async def test_long_embedding_keeps_the_job_alive_with_heartbeats():
+    """整篇嵌入期间定时回写心跳：巡检据此区分「慢」与「卡死」。"""
+
+    class SlowProvider:
+        def __init__(self) -> None:
+            self.config_id = uuid4()
+
+        async def embed_texts(self, ctx, texts, migration_plan=None):
+            await asyncio.sleep(0.12)
+            return EmbeddingBatch(
+                model_config_id=self.config_id,
+                dimension=3,
+                vectors=[[0.1, 0.2, 0.3] for _ in texts],
+            )
+
+    payload = _payload()
+    deps, control, writer, status = _deps(
+        payload, model_provider=SlowProvider(), extra={"heartbeat_interval_seconds": 0.02}
+    )
+
+    outcome = await run_ingest_file(payload, deps, MemoryUnitOfWork())
+
+    assert outcome.status is JobStatus.SUCCEEDED
+    # 阶段上报一次 + 等待期间多次心跳；没有心跳时就只有 1 次。
+    assert control.stages.count(IngestStage.EMBED) >= 3

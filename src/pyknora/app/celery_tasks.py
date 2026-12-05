@@ -33,8 +33,11 @@ def run_job(self: Any, payload: dict) -> None:
     业务失败已在流水线内部收敛成 FAILED 状态并写库；这里向外抛的只有基础设施级
     错误（载荷非法、连接断开）。流水线判定为瞬时错误并把任务排回队列时，
     用 ``self.retry`` 携带新载荷（尝试号已加一）退避后重新投递，原消息随后确认。
+
+    任务时限由 ``execute_job_with_timeout`` 在进程内执行（比下面的软超时略早）：
+    它走协作式取消，任何进程池下都能把任务收敛为 TIMEOUT；软超时只作最后兜底。
     """
-    execution = asyncio.run(jobs.execute_job(payload, get_settings()))
+    execution = asyncio.run(jobs.execute_job_with_timeout(payload, get_settings()))
     if execution.retry_scheduled and execution.next_payload is not None:
         raise self.retry(kwargs={"payload": execution.next_payload}, countdown=execution.countdown)
 

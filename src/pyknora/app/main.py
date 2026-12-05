@@ -52,8 +52,8 @@ def _inject_csrf_scheme(app: FastAPI) -> dict:
     return schema
 
 
-def _swagger_html(csrf_header: str, csrf_cookie: str, session_cookie: str) -> str:
-    """自定义 Swagger UI HTML：注入 JS 拦截 fetch，自动从 cookie 复制 CSRF 到 header。"""
+def _swagger_html(csrf_header: str) -> str:
+    """自定义 Swagger UI HTML：注入请求拦截器，写请求前自动获取 CSRF 令牌并放进请求头。"""
     return f"""<!DOCTYPE html>
 <html>
 <head>
@@ -70,8 +70,8 @@ def _swagger_html(csrf_header: str, csrf_cookie: str, session_cookie: str) -> st
 </head>
 <body>
   <div class="pk-banner">
-    💡 Swagger 同源，cookie 自动带上。只需 <b>调一次 <code>GET /auth/csrf</code></b> → <b>调一次 <code>POST /auth/login</code></b>，
-    之后所有写操作的 CSRF header 自动从 cookie 复制。
+    💡 Swagger 同源，cookie 自动带上。只需 <b>调一次 <code>POST /auth/login</code></b>，
+      之后所有写操作的 CSRF 令牌会在发送前自动获取并放进请求头。
   </div>
   <div id="swagger-ui"></div>
   <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
@@ -79,38 +79,35 @@ def _swagger_html(csrf_header: str, csrf_cookie: str, session_cookie: str) -> st
   <script>
   (function() {{
     var CSRF_HEADER = {csrf_header!r};
-    var CSRF_COOKIE = {csrf_cookie!r};
-
-    function readCookie(name) {{
-      var esc = name.replace(/[\\-\\.\\?\\*\\|\\{{\\}}\\[\\]\\\\\\^]/g, '\\\\$&');
-      var m = document.cookie.match('(^|; )' + esc + '=([^;]*)');
-      return m ? decodeURIComponent(m[2]) : '';
+    // CSRF Cookie 是 HttpOnly，页面脚本读不到：令牌只能向 /auth/csrf 索取。
+    // 该接口同时下发 Cookie 并在响应里返回同一个值；把它放进请求头即构成 double-submit。
+    function fetchCsrf() {{
+      return fetch('/api/v1/auth/csrf', {{credentials: 'same-origin'}})
+        .then(function(resp) {{ return resp.json(); }})
+        .then(function(body) {{ return (body && body.data && body.data.csrf_token) || ''; }})
+        .catch(function() {{ return ''; }});
     }}
 
-    // 拦截全局 fetch：写请求前自动从 cookie 把 CSRF token 复制到 header
-    var _origFetch = window.fetch.bind(window);
-    window.fetch = function(input, init) {{
-      init = init || {{}};
-      var headers = new Headers(init.headers || {{}});
-      var method = (init.method || (typeof input === 'object' && input.method) || 'GET').toUpperCase();
-      if (['POST','PUT','PATCH','DELETE'].indexOf(method) >= 0) {{
-        if (!headers.has(CSRF_HEADER)) {{
-          var token = readCookie(CSRF_COOKIE);
-          if (token) headers.set(CSRF_HEADER, token);
+    SwaggerUIBundle({{
+      url: '/openapi.json',
+      dom_id: '#swagger-ui',
+      presets: [SwaggerUIBundle.presets.apis, SwaggerUIStandalonePreset],
+      layout: 'BaseLayout',
+      persistAuthorization: true,
+      // 拦截器可以返回 Promise：写请求前现取一枚令牌再放行。每次都重新取，
+      // 因为登录成功后服务端会轮换 CSRF Cookie，之前缓存的令牌随即失效。
+      requestInterceptor: function(req) {{
+        var method = (req.method || 'GET').toUpperCase();
+        if (['POST','PUT','PATCH','DELETE'].indexOf(method) < 0 || req.headers[CSRF_HEADER]) {{
+          return req;
         }}
-      }}
-      init.headers = headers;
-      return _origFetch(input, init);
-    }};
+        return fetchCsrf().then(function(token) {{
+          if (token) req.headers[CSRF_HEADER] = token;
+          return req;
+        }});
+      }},
+    }});
   }})();
-
-  SwaggerUIBundle({{
-    url: '/openapi.json',
-    dom_id: '#swagger-ui',
-    presets: [SwaggerUIBundle.presets.apis, SwaggerUIStandalonePreset],
-    layout: 'BaseLayout',
-    persistAuthorization: true,
-  }});
   </script>
 </body>
 </html>"""
@@ -158,13 +155,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/docs", include_in_schema=False)
     async def custom_docs() -> HTMLResponse:
         settings = app.state.settings
-        return HTMLResponse(
-            _swagger_html(
-                csrf_header=settings.csrf_header_name,
-                csrf_cookie=settings.csrf_cookie_name,
-                session_cookie=settings.session_cookie_name,
-            )
-        )
+        return HTMLResponse(_swagger_html(csrf_header=settings.csrf_header_name))
 
     @app.middleware("http")
     async def request_id_middleware(request: Request, call_next):

@@ -333,12 +333,12 @@ function statusClass(status: string) {
               {{ activeType === "EMBEDDING" ? "重建并切换" : "启用" }}
             </button>
             <button
-              v-if="activeType === 'CHAT' && config.status === 'ACTIVE'"
+              v-if="activeType === 'CHAT' && config.status !== 'ACTIVE'"
               class="btn sm soft"
               :disabled="busyId === config.model_config_id"
               @click="switchChat(config)"
             >
-              切换工作区
+              切换为工作区模型
             </button>
             <button v-if="config.status !== 'ACTIVE'" class="btn sm danger" @click="remove(config)">删除</button>
           </div>

@@ -14,17 +14,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pyknora.modules.runtime.models import AuditEvent, Run
-from pyknora.shared.web.pagination import decode_cursor, encode_cursor
-
-
-def encode_keyset(created_at: datetime, key: uuid.UUID) -> str:
-    return encode_cursor(f"{created_at.isoformat()}|{key}")
-
-
-def decode_keyset(cursor: str) -> tuple[datetime, uuid.UUID]:
-    raw = decode_cursor(cursor)
-    dt_part, _, key_part = raw.partition("|")
-    return datetime.fromisoformat(dt_part), uuid.UUID(key_part)
+from pyknora.shared.web.pagination import decode_keyset, encode_keyset
 
 
 def _naive_utc(value: datetime | None) -> datetime | None:

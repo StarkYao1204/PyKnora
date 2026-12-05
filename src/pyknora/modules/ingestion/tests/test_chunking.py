@@ -191,3 +191,33 @@ async def test_default_policy_uses_character_budget() -> None:
     assert DEFAULT_CHUNK_OVERLAP_CHARS == 100
     chunks = await TextChunker().chunk(_ctx(), _parsed(_many_lines(120)), DEFAULT_POLICY)
     assert len(chunks) > 5 and all(len(chunk.text) <= 800 for chunk in chunks)
+
+
+async def test_line_overlap_is_honoured_under_character_budget() -> None:
+    """回归：字符预算开启时「重叠（行）」曾完全不生效——改它只影响指纹，不改变切片。"""
+    parsed = ParsedContent(
+        text="\n".join(
+            f"第 {index} 行：这是一段用来测试切片重叠参数是否生效的正文内容。"
+            for index in range(200)
+        ),
+        source_type=SourceType.FILE,
+        line_count=200,
+    )
+    ctx = AuthContext(
+        request_id=uuid4(), actor_type=ActorType.USER, actor_id=uuid4(), workspace_id=uuid4()
+    )
+    chunker = TextChunker()
+
+    default = await chunker.chunk(
+        ctx, parsed, ChunkPolicy(chunk_size=400, chunk_overlap=0, strategy="LINES", max_chars=800)
+    )
+    overlapping = await chunker.chunk(
+        ctx, parsed, ChunkPolicy(chunk_size=400, chunk_overlap=5, strategy="LINES", max_chars=800)
+    )
+    assert [chunk.text for chunk in default] != [chunk.text for chunk in overlapping]
+    # 默认按字符口径只带约一行；显式要求 5 行后，相邻切片至少共享 5 行。
+    shared = set(overlapping[0].text.splitlines()) & set(overlapping[1].text.splitlines())
+    assert len(shared) >= 5
+    # 行数口径的重叠不会超过行数上限，内容也不会丢。
+    emitted = {line for chunk in overlapping for line in chunk.text.splitlines()}
+    assert all(line in emitted for line in parsed.text.splitlines())

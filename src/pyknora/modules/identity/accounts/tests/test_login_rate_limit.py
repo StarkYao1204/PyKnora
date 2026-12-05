@@ -145,3 +145,21 @@ async def test_login_http_limits_by_server_client_address(client) -> None:
         )
         assert result.status_code == (429 if attempt == 5 else 401)
     assert result.json()["error"]["details"]["retry_after_ms"] > 0
+
+
+async def test_expired_buckets_do_not_break_the_next_failure(session_factory, create_user) -> None:
+    """两个桶同时过期后再失败一次：仍是 401，而不是对已删除的行发 UPDATE 抛 StaleDataError（500）。
+
+    同一次登录先登记地址桶，再登记账号桶。清理过期桶时若把同一事务里已加载的账号桶一并删掉，
+    随后登记账号桶就会匹配不到行。
+    """
+    await create_user()
+    now = [0.0]
+    service = _service(
+        session_factory, max_failures=5, window=300, cooldown=300, clock=lambda: now[0]
+    )
+    await _denied(service, "ip", "INVALID_CREDENTIALS")
+    await _denied(service, "ip", "INVALID_CREDENTIALS")
+    now[0] += 301  # 地址桶与账号桶同时过了窗口
+    await _denied(service, "ip", "INVALID_CREDENTIALS")
+    assert (await service.login("alice", "secret", "ip")).user.username == "alice"

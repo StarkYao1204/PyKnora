@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import String, Uuid, column, insert, select, table, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from pyknora.contracts.enums import ActorType, GenerationStatus, GrantLevel
+from pyknora.contracts.enums import (
+    ActorType,
+    EmbeddingMigrationStatus,
+    GenerationStatus,
+    GrantLevel,
+)
 from pyknora.contracts.identity import AuthContext, AuthzPort
 from pyknora.contracts.knowledge import AttemptRef
 from pyknora.contracts.models import EmbeddingMigrationPlan
@@ -20,10 +27,70 @@ from pyknora.contracts.retrieval import (
     IndexWritePort,
     SearchEntry,
 )
-from pyknora.modules.retrieval.models import GENERATION_VIEW_COLUMNS, IndexGeneration
+from pyknora.modules.retrieval.models import (
+    GENERATION_VIEW_COLUMNS,
+    EmbeddingMigration,
+    IndexGeneration,
+)
 from pyknora.shared.web.errors import forbidden, invalid_request, invalid_state, not_found
 
 _LOG = logging.getLogger(__name__)
+
+# 任务表归入库模块：这里只用轻量表定义读任务状态，不跨模块 import ORM。
+_INGEST_JOBS = table("ingest_jobs", column("job_id", Uuid), column("status", String))
+
+# 任务已到终态（或任务行根本不存在），计划却还挂在 RUNNING：不会再有 Worker 推进它。
+_CLOSED_JOB_STATUSES = frozenset({"SUCCEEDED", "FAILED", "CANCELLED"})
+_ORPHAN_REASON = "任务已结束但计划未收尾，已自动关闭；请重新发起"
+
+
+async def close_orphan_plan(
+    conn: AsyncConnection, plan_id: UUID, job_id: UUID, to_generation_id: UUID
+) -> bool:
+    """RUNNING 计划的任务其实已经结束（例如执行中反复被杀）：关掉计划与候选代次。
+
+    不关掉的话，同一目标再次发起只会原样返回这个永远不会推进的计划。
+
+    Returns:
+        True 表示已关闭，调用方可以继续新建计划；False 表示任务仍在执行，应当复用。
+    """
+    job_status = None
+    try:
+        async with conn.begin_nested():
+            job_status = (
+                await conn.execute(
+                    select(_INGEST_JOBS.c.status).where(_INGEST_JOBS.c.job_id == job_id)
+                )
+            ).scalar_one_or_none()
+    except DBAPIError as exc:
+        # 读不到任务状态（例如局部测试库没有任务表）时按「任务仍在执行」处理，不关计划。
+        _LOG.debug("读取任务状态失败，按运行中处理", exc_info=exc)
+        return False
+    if job_status is not None and job_status not in _CLOSED_JOB_STATUSES:
+        return False
+    now = datetime.now(UTC)
+    await conn.execute(
+        update(EmbeddingMigration)
+        .where(
+            EmbeddingMigration.plan_id == plan_id,
+            EmbeddingMigration.status == EmbeddingMigrationStatus.RUNNING,
+        )
+        .values(
+            status=EmbeddingMigrationStatus.FAILED,
+            error_reason=_ORPHAN_REASON,
+            finished_at=now,
+            updated_at=now,
+        )
+    )
+    await conn.execute(
+        update(IndexGeneration)
+        .where(
+            IndexGeneration.id == to_generation_id,
+            IndexGeneration.status == GenerationStatus.BUILDING,
+        )
+        .values(status=GenerationStatus.FAILED)
+    )
+    return True
 
 
 class GenerationBuildService:

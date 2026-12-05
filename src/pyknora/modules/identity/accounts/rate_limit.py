@@ -62,13 +62,23 @@ class LoginRateLimiter:
         # Bound work per request and avoid locking buckets being used by other workers.
         # ``expires_at > 0`` 排除「刚取到、还没登记过失败」的桶：它们的过期时间是初值 0，
         # 只存在于当前事务里（例如同一次登录里的另一个限流桶），不能当成过期桶清掉。
+        #
+        # 同理，本事务里已经加载的桶一律不清：同一次登录会先取地址桶、再取账号桶，两者
+        # 常常同时过期——先登记地址桶时若把账号桶的行删掉，随后登记账号桶会对已删除的行
+        # 发 UPDATE，匹配不到行而抛 StaleDataError（表现为登录接口 500）。
+        loaded = {
+            obj.client_key
+            for obj in session.identity_map.values()
+            if isinstance(obj, LoginRateBucket)
+        }
+        conditions = [LoginRateBucket.expires_at > 0, LoginRateBucket.expires_at <= now]
+        if loaded:
+            conditions.append(LoginRateBucket.client_key.not_in(loaded))
+        else:
+            conditions.append(LoginRateBucket.client_key != bucket.client_key)
         expired = (
             select(LoginRateBucket.client_key)
-            .where(
-                LoginRateBucket.expires_at > 0,
-                LoginRateBucket.expires_at <= now,
-                LoginRateBucket.client_key != bucket.client_key,
-            )
+            .where(*conditions)
             .order_by(LoginRateBucket.expires_at)
             .limit(64)
             .with_for_update(skip_locked=True)

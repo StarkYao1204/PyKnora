@@ -1,14 +1,19 @@
 """使用模拟配置端口校验精简版 Embedding。"""
 
+import unittest.mock
 from datetime import UTC, datetime
+from functools import partial
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-from pydantic import ValidationError
+import httpx
+from pydantic import SecretStr, ValidationError
 
-from pyknora.contracts.models import EmbeddingBatch, EmbeddingMigrationPlan
+from pyknora.contracts.errors import DomainError
+from pyknora.contracts.models import EmbeddingBatch, EmbeddingMigrationPlan, ModelRuntime
+from pyknora.modules.models.providers import embeddings as embeddings_module
 from pyknora.modules.models.providers.embeddings import EmbeddingProvider, _batches
 
 
@@ -118,3 +123,50 @@ class EmbeddingTests(IsolatedAsyncioTestCase):
             {**fields, "created_at": "2026-12-01T08:00:00+08:00"}
         )
         self.assertEqual(plan.model_dump(mode="json")["created_at"], "2026-12-01T00:00:00Z")
+
+
+class UpstreamStatusTests(IsolatedAsyncioTestCase):
+    """上游返回非 2xx：限流与服务端故障要带上 retryable，其余是请求本身的问题。"""
+
+    def _runtime(self) -> ModelRuntime:
+        return ModelRuntime(
+            workspace_id=uuid4(),
+            model_config_id=uuid4(),
+            model_type="EMBEDDING",
+            config_version=1,
+            provider="openai_compatible",
+            endpoint="https://embedding.invalid/v1",
+            model_name="m",
+            api_key=SecretStr("k"),
+            timeout_ms=5000,
+        )
+
+    async def test_rate_limit_and_server_errors_are_retryable(self) -> None:
+        for status in (429, 500, 503):
+            with self.subTest(status=status):
+                transport = httpx.MockTransport(
+                    lambda request, code=status: httpx.Response(code, json={"error": "x"})
+                )
+                with unittest.mock.patch.object(
+                    embeddings_module.httpx,
+                    "AsyncClient",
+                    partial(httpx.AsyncClient, transport=transport),
+                ):
+                    with self.assertRaises(DomainError) as raised:
+                        await embeddings_module._embed_openai_compatible(self._runtime(), ["a"])
+                self.assertTrue(raised.exception.retryable)
+                self.assertEqual(raised.exception.code, "UPSTREAM_UNAVAILABLE")
+                # 上游错误体可能带密钥片段，不能进给用户的文案。
+                self.assertNotIn("x", raised.exception.message)
+
+    async def test_client_errors_are_permanent(self) -> None:
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(401, json={"error": "bad key"})
+        )
+        with unittest.mock.patch.object(
+            embeddings_module.httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport)
+        ):
+            with self.assertRaises(DomainError) as raised:
+                await embeddings_module._embed_openai_compatible(self._runtime(), ["a"])
+        self.assertFalse(raised.exception.retryable)
+        self.assertEqual(raised.exception.code, "UPSTREAM_BAD_RESPONSE")

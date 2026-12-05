@@ -64,7 +64,9 @@ def page_no_of(pages: list[ParsedPage], offset: int) -> int | None:
     return pages[max(index, 0)].page_no
 
 
-def build_locator(parsed: ParsedContent, chunk: TextChunk, offset: int) -> SourceLocator:
+def build_locator(
+    parsed: ParsedContent, chunk: TextChunk, offset: int, *, page_no: int | None = None
+) -> SourceLocator:
     """把切片的锚点信息翻译成契约里的 ``SourceLocator``。
 
     优先级：PDF 页码 > 行号区间 > 章节路径 > 整篇兜底。
@@ -72,8 +74,11 @@ def build_locator(parsed: ParsedContent, chunk: TextChunk, offset: int) -> Sourc
     这个顺序不是随意的：``SourceLocator`` 的校验器对每种 kind 有硬约束
     （``PDF_PAGE`` 必须有 page_no、``TEXT_LINES`` 必须同时有起止行、``SECTION``
     必须带非空 section_path），填错字段会直接抛 ValidationError。
+    ``page_no`` 由调用方按切片的起止偏移算好传入（跨页切片要取覆盖更多的那页）；
+    没传时退回按起始偏移定位。
     """
-    page_no = page_no_of(parsed.pages, offset)
+    if page_no is None:
+        page_no = page_no_of(parsed.pages, offset)
     if page_no is not None:
         # PDF：前端要 page_no 才能跳页高亮；章节路径顺带存着用于面包屑。
         return SourceLocator(
@@ -103,9 +108,63 @@ def locate_offset(parsed: ParsedContent, chunk: TextChunk, cursor: int) -> int:
 
     从上次的位置（``cursor``）往后找，保证文档里重复出现的同一句话不会让多个切片
     指向同一处；找不到时退回 ``cursor``，不抛错 —— 宁可锚点退化，也不让整批入库失败。
+
+    只给没有行号的切片兜底用：PDF 提取出的文本行尾是 CRLF，而切片正文用 LF 重拼，
+    在全文里查找几乎总是失败，偏移会退化成估算并越积越偏。
     """
     found = parsed.text.find(chunk.text, cursor)
     return found if found >= 0 else cursor
+
+
+def line_starts(text: str) -> list[int]:
+    """全文每一行首字符的偏移（与 ``splitlines`` 同一口径）；下标 = 行号 - 1。"""
+    starts: list[int] = []
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        starts.append(offset)
+        offset += len(line)
+    return starts
+
+
+def chunk_span(
+    parsed: ParsedContent,
+    chunk: TextChunk,
+    lines: list[str],
+    starts: list[int],
+    cursor: int,
+) -> tuple[int, int]:
+    """切片在全文中的起止偏移。
+
+    切片带着它在原文里的起止行号，行首偏移可以直接算出来，与行尾是 LF 还是 CRLF、
+    中间有没有被跳过的空行都无关。行号与切片首行对不上（手工构造的数据）或没有行号时，
+    才退回「在全文里查找」。
+    """
+    chunk_lines = chunk.text.splitlines()
+    first, last = chunk.line_start, chunk.line_end
+    if (
+        chunk_lines
+        and first is not None
+        and last is not None
+        and 1 <= first <= last <= len(lines)
+        and lines[first - 1] == chunk_lines[0]
+    ):
+        return starts[first - 1], starts[last - 1] + len(lines[last - 1])
+    start = locate_offset(parsed, chunk, cursor)
+    return start, start + len(chunk.text)
+
+
+def span_page_no(pages: list[ParsedPage], start: int, end: int) -> int | None:
+    """切片跨越页边界时归覆盖字符更多的那一页；不跨页时就是起始页。
+
+    带重叠的切片常常以「上一页的最后一行」开头，按起始偏移会把整片归给上一页；
+    引用要跳转的是切片正文所在的页。
+    """
+    first = page_no_of(pages, start)
+    last = page_no_of(pages, max(start, end - 1))
+    if first is None or last is None or first == last:
+        return first
+    boundary = next(page.char_start for page in pages if page.page_no == last)
+    return first if boundary - start >= end - boundary else last
 
 
 class ChunkStore:
@@ -133,13 +192,16 @@ class ChunkStore:
         records: list[ChunkRecord] = []
         rows: list[dict[str, Any]] = []
         cursor = 0
+        lines = parsed.text.splitlines()
+        starts = line_starts(parsed.text)
 
         for chunk in chunks:
             # chunk_id 复用 to_source_ref 的推导，保证与索引里的 chunk_id 完全一致。
             chunk_id = to_source_ref(ref, chunk, generation_id).chunk_id
-            offset = locate_offset(parsed, chunk, cursor)
-            cursor = offset + len(chunk.text)
-            locator = build_locator(parsed, chunk, offset)
+            offset, end = chunk_span(parsed, chunk, lines, starts, cursor)
+            cursor = end
+            page_no = span_page_no(parsed.pages, offset, end)
+            locator = build_locator(parsed, chunk, offset, page_no=page_no)
             records.append(ChunkRecord(chunk_id=chunk_id, text=chunk.text, locator=locator))
             rows.append(
                 {
@@ -153,7 +215,7 @@ class ChunkStore:
                     "text": chunk.text,
                     "locator": locator.model_dump(mode="json"),
                     "char_start": offset,
-                    "char_end": offset + len(chunk.text),
+                    "char_end": end,
                 }
             )
 

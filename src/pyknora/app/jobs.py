@@ -9,14 +9,46 @@ Worker 进程不在启动时连数据库：每执行一个任务才构建一次�
 
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Any
+
+from sqlalchemy import text
 
 from pyknora.app.container import Container, build_container
-from pyknora.contracts.enums import JobStatus, JobType
+from pyknora.contracts.enums import ActorType, JobStatus, JobType
+from pyknora.contracts.identity import AuthContext
 from pyknora.contracts.knowledge import JobPayloadV1
+from pyknora.modules.ingestion.tasks import version_ref_of
 from pyknora.settings import Settings, get_settings
+
+logger = logging.getLogger(__name__)
+
+# 进程内超时比 Celery 的软超时略早触发：它走协作式取消，流水线能接住并登记为 TIMEOUT；
+# solo 池（Windows）不实现信号超时，这是它唯一生效的任务时限。
+TIMEOUT_MARGIN_SECONDS = 5
+
+# 超时兜底：只收敛「仍是运行中」的行。流水线在取消时已经登记过的话，这里一行都不会改。
+_TIME_OUT_RUNNING_JOB = text("""
+    UPDATE ingest_jobs
+       SET status = 'FAILED', last_error_class = 'TIMEOUT', next_retry_at = NULL,
+           finished_at = now(), updated_at = now()
+     WHERE job_id = :job_id AND workspace_id = :workspace_id AND status = 'RUNNING'
+""")
+_TIME_OUT_RUNNING_ATTEMPT = text("""
+    UPDATE job_attempts
+       SET status = 'FAILED', error_class = 'TIMEOUT',
+           failure = CAST(:failure AS json), finished_at = now()
+     WHERE job_id = :job_id AND workspace_id = :workspace_id AND status = 'RUNNING'
+""")
+
+
+def _job_scope(job: JobPayloadV1) -> dict[str, Any]:
+    return {"job_id": job.job_id, "workspace_id": job.workspace_id}
 
 
 @dataclass(frozen=True)
@@ -90,6 +122,63 @@ async def execute_job(payload: dict, settings: Settings | None = None) -> JobExe
         return await executor(container, job)
     finally:
         await container.engine.dispose()
+
+
+async def execute_job_with_timeout(payload: dict, settings: Settings | None = None) -> JobExecution:
+    """带任务时限的执行入口（Worker 调用它，而不是直接调 ``execute_job``）。
+
+    超时后取消流水线：流水线在取消时会把任务登记为超时失败；取消恰好落在登记范围之外时，
+    由 ``_mark_timed_out`` 兜底补记，任务不会一直停在 RUNNING。
+    """
+    settings = settings or get_settings()
+    limit_seconds = max(int(settings.job_time_limit_seconds) - TIMEOUT_MARGIN_SECONDS, 1)
+    try:
+        return await asyncio.wait_for(execute_job(payload, settings), timeout=limit_seconds)
+    except TimeoutError:
+        return await _mark_timed_out(payload, settings, limit_seconds)
+
+
+async def _mark_timed_out(payload: dict, settings: Settings, limit_seconds: int) -> JobExecution:
+    """超时兜底登记：只把「仍是运行中」的任务行收敛为超时失败。
+
+    不走 ``PostgresJobControl.fail``：那套登记会改尝试行、并可能把任务重排，
+    对清理 / 重建 / 迁移任务并不适用。流水线在取消时已经登记过的话，这里的条件更新
+    一行都不会改，所以对各类任务都安全。
+    """
+    reason = f"任务执行超过 {limit_seconds} 秒，已按超时终止；请拆分文档后重试"
+    try:
+        job = JobPayloadV1.model_validate(payload)
+        container = build_container(settings)
+        try:
+            async with container.session_factory() as db:
+                conn = await db.connection()
+                await conn.execute(_TIME_OUT_RUNNING_JOB, _job_scope(job))
+                # 尝试行同样收敛，否则任务详情里会一直显示「运行中」。
+                # JSON 列走 text() 时 SQLAlchemy 不做序列化：必须先 dumps 成 JSON 文档再 CAST。
+                await conn.execute(
+                    _TIME_OUT_RUNNING_ATTEMPT,
+                    {
+                        **_job_scope(job),
+                        "failure": json.dumps({"reason": reason}, ensure_ascii=False),
+                    },
+                )
+                if job.version_id is not None:
+                    await container.version_status.mark_failed(
+                        AuthContext(
+                            request_id=job.request_id,
+                            actor_type=ActorType.SERVICE,
+                            actor_id=job.actor_id,
+                            workspace_id=job.workspace_id,
+                        ),
+                        version_ref_of(job),
+                        conn,
+                    )
+                await db.commit()
+        finally:
+            await container.engine.dispose()
+    except Exception:  # noqa: BLE001 - 兜底失败不能再抛出新的异常盖住超时结论
+        logger.exception("超时兜底登记失败：job_id=%s", payload.get("job_id"))
+    return JobExecution(status=JobStatus.FAILED, reason=reason)
 
 
 async def sweep_stuck_jobs(settings: Settings | None = None) -> int:

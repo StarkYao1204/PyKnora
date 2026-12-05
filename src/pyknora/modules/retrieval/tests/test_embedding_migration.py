@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from pydantic import SecretStr
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -26,6 +27,8 @@ from pyknora.contracts.models import EmbeddingBatch, ModelRuntime
 from pyknora.contracts.retrieval import ConfigFingerprint
 from pyknora.devtools.fakes.authz import FakeAuthzPort
 from pyknora.devtools.fakes.index_write import FakeIndexWritePort
+from pyknora.modules.ingestion import models as ingestion_models  # noqa: F401 - 建出任务表
+from pyknora.modules.ingestion.models import IngestJob
 from pyknora.modules.retrieval.generation_build import GenerationBuildService
 from pyknora.modules.retrieval.migration import EmbeddingMigrationService
 from pyknora.modules.retrieval.models import EmbeddingMigration, IndexGeneration
@@ -253,8 +256,47 @@ async def _prepare(setup, job_id: uuid.UUID | None = None):
         payload, view, reused = await setup.service.prepare(
             setup.ctx, setup.kb_id, setup.config_b, job_id, connection
         )
+        if not reused:
+            # 装配层会在同一事务登记任务行；服务层测试在这里补上，RUNNING 计划才算「有人在执行」。
+            db.add(
+                IngestJob(
+                    job_id=payload.job_id,
+                    workspace_id=payload.workspace_id,
+                    kb_id=payload.kb_id,
+                    job_type=JobType.MIGRATE_EMBEDDING.value,
+                    status=JobStatus.QUEUED.value,
+                    expected_attempt_no=1,
+                    idempotency_key=f"{payload.job_id}:1",
+                    payload=payload.model_dump(mode="json"),
+                    target_id=payload.target_id,
+                )
+            )
         await db.commit()
     return payload, view, reused, job_id
+
+
+async def test_prepare_closes_orphaned_running_plan(setup) -> None:
+    """计划挂在 RUNNING 但任务已经结束：关掉计划与候选代次，允许重新发起。"""
+    payload, view, _, _ = await _prepare(setup)
+    async with setup.factory() as db:
+        await db.execute(
+            update(IngestJob)
+            .where(IngestJob.job_id == payload.job_id)
+            .values(status=JobStatus.FAILED.value)
+        )
+        await db.commit()
+
+    new_payload, new_view, reused, _ = await _prepare(setup)
+
+    assert reused is False
+    assert new_payload.job_id != payload.job_id
+    assert new_view.plan_id != view.plan_id
+    assert new_view.to_generation_id != view.to_generation_id
+    async with setup.factory() as db:
+        old_plan = await db.get(EmbeddingMigration, view.plan_id)
+        old_candidate = await db.get(IndexGeneration, view.to_generation_id)
+    assert old_plan.status is EmbeddingMigrationStatus.FAILED
+    assert old_candidate.status is GenerationStatus.FAILED
 
 
 async def test_prepare_creates_candidate_and_plan_then_is_idempotent(setup) -> None:

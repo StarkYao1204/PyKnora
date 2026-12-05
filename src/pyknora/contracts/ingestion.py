@@ -50,6 +50,8 @@ class ParsedContent(BaseModel):
     source_type: SourceType
     line_count: StrictInt = Field(ge=0)
     pages: list[ParsedPage] = Field(default_factory=list)
+    # 解析过程中的提示（例如被跳过的页码）：随任务详情带给用户，不影响入库结果。
+    notes: list[str] = Field(default_factory=list)
 
 
 class UploadAcceptedResponse(BaseModel):
@@ -66,6 +68,8 @@ class UploadAcceptedResponse(BaseModel):
     # 本次受理对应的版本号与是否新建版本（复用旧版本时为 false）。
     version_no: StrictInt | None = Field(default=None, ge=1)
     is_new_version: bool = False
+    # 需要原样告诉用户的说明（例如「内容与历史版本一致但当前生效的是别的版本」）。
+    note: str | None = None
 
 
 class JobStatusView(BaseModel):
@@ -81,6 +85,7 @@ class JobStatusView(BaseModel):
     status: JobStatus
     stage: IngestStage | None = None
     attempt_no: StrictInt = Field(ge=1)
+    # 最新一次尝试的说明：失败时是原因；成功时是给用户的提示（例如 PDF 有若干页没有可提取的文字）。
     failure_reason: str | None = None
     # 错误类别：TRANSIENT / PERMANENT / STUCK / TIMEOUT / QUEUE_UNAVAILABLE。
     error_class: str | None = None
@@ -113,7 +118,8 @@ class ChunkPolicy(BaseModel):
 
     - ``chunk_size`` / ``chunk_overlap``：按**行**计的上限与重叠。
     - ``max_chars``：单片正文的字符预算。大于 0 时按行累积到预算即断片，超长单行按字符切；
-      重叠取 ``max_chars // 8`` 个字符。等于 0 表示不限字符数（纯按行，供测试与兼容旧数据）。
+      相邻切片按 ``max_chars // 8`` 个字符重叠，``chunk_overlap`` 行是重叠的下限。
+      等于 0 表示不限字符数（纯按行，供测试与兼容旧数据），此时才纯按 ``chunk_overlap`` 行重叠。
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)

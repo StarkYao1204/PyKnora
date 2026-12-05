@@ -9,21 +9,11 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pyknora.modules.qa.models import QaConversation, QaMessage
-from pyknora.shared.web.pagination import decode_cursor, encode_cursor
+from pyknora.shared.web.pagination import decode_keyset, encode_keyset
 
 
 def _now() -> datetime:
     return datetime.now(UTC)
-
-
-def _encode_keyset(created_at: datetime, key: uuid.UUID) -> str:
-    return encode_cursor(f"{created_at.isoformat()}|{key}")
-
-
-def _decode_keyset(cursor: str) -> tuple[datetime, uuid.UUID]:
-    raw = decode_cursor(cursor)
-    dt_part, _, key_part = raw.partition("|")
-    return datetime.fromisoformat(dt_part), uuid.UUID(key_part)
 
 
 def title_from_question(question: str, limit: int = 30) -> str:
@@ -86,7 +76,7 @@ async def list_conversations(
         QaConversation.deleted_at.is_(None),
     )
     if cursor:
-        c_at, c_id = _decode_keyset(cursor)
+        c_at, c_id = decode_keyset(cursor)
         query = query.where(
             or_(
                 QaConversation.updated_at < c_at,
@@ -106,7 +96,7 @@ async def list_conversations(
     if len(rows) > limit:
         rows = rows[:limit]
         last = rows[-1]
-        next_cursor = _encode_keyset(last.updated_at, last.conversation_id)
+        next_cursor = encode_keyset(last.updated_at, last.conversation_id)
     return rows, next_cursor
 
 
@@ -219,7 +209,7 @@ async def list_messages_page(
         QaMessage.conversation_id == conversation_id,
     )
     if before:
-        b_at, b_id = _decode_keyset(before)
+        b_at, b_id = decode_keyset(before)
         query = query.where(
             or_(
                 QaMessage.created_at < b_at,
@@ -238,7 +228,7 @@ async def list_messages_page(
     has_more = len(rows) > limit
     if has_more:
         rows = rows[:limit]
-    next_cursor = _encode_keyset(rows[-1].created_at, rows[-1].message_id) if has_more else None
+    next_cursor = encode_keyset(rows[-1].created_at, rows[-1].message_id) if has_more else None
     return list(reversed(rows)), next_cursor, has_more
 
 

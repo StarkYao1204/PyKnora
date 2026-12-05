@@ -318,10 +318,18 @@ async def test_rrf_gate_refuses_and_vector_mode_trace() -> None:
                 )
                 assert hybrid.json()["retrieval"]["recall"] == "hybrid"
 
-                # 工作区 RRF 阈值调到 1.0：弱相关全部被过滤，检索为空并触发拒答。
+                # 关掉精排并把 RRF 阈值调到 1.0：RRF 分数量纲是 1/(k+rank)，任何候选都过不了，
+                # 检索为空并触发拒答。（精排开启时生效的是 min_score，不是 RRF 阈值。）
                 settings = await client.put(
                     f"/api/v1/workspaces/{env.ws}/retrieval/settings",
-                    json={"top_k": 5, "min_score": 0.0, "rrf_min_score": 1.0},
+                    json={
+                        "query": {
+                            "top_k": 5,
+                            "min_score": 0.0,
+                            "rrf_min_score": 1.0,
+                            "rerank_enabled": False,
+                        }
+                    },
                     headers=headers,
                 )
                 assert settings.status_code == 200, settings.text

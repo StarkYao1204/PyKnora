@@ -159,6 +159,11 @@ async function loadConversation(id: string) {
 function send() {
   const text = query.value.trim();
   if (!text) return;
+  // 上一条回答还在流式输出：不再发起第二条。否则两条回答共用缓冲区，内容会互相混入。
+  if (streaming.value) {
+    toast.info("上一条回答还在生成，请等它结束或先点「停止生成」");
+    return;
+  }
   if (!selectedKbIds.value.length) {
     toast.info(
       auth.isAdmin
@@ -228,7 +233,7 @@ function send() {
         // 引用抽屉默认收起，不挤占正文；用户点击引用编号或“查看引用”再展开。
       },
       onDone: (done) => {
-        flush();
+        flush(current);
         current.content = done.answer || current.content;
         current.status = done.status;
         current.answerKind = done.answer_kind;
@@ -248,7 +253,7 @@ function send() {
         scrollToBottom();
       },
       onError: (payload) => {
-        flush();
+        flush(current);
         current.streaming = false;
         current.status = "FAILED";
         current.content += `\n\n[生成失败] ${payload?.error?.message || "模型暂不可用"}`;
@@ -259,7 +264,7 @@ function send() {
     },
     controller.signal,
   ).catch((err: any) => {
-    flush();
+    flush(current);
     if (err?.name === "AbortError") return;
     current.streaming = false;
     streaming.value = false;
@@ -269,13 +274,13 @@ function send() {
   });
 }
 
-function flush() {
+function flush(target?: Message) {
   if (raf) {
     window.cancelAnimationFrame(raf);
     raf = 0;
   }
   if (buffer) {
-    const current = messages.value[messages.value.length - 1];
+    const current = target ?? messages.value[messages.value.length - 1];
     if (current && current.role === "assistant") current.content += buffer;
     buffer = "";
   }

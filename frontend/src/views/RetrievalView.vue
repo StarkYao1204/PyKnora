@@ -301,6 +301,9 @@ function pollMigration(planId: string) {
       migration.value = await api.migration(auth.workspaceId, planId);
       if (migration.value.status === "RUNNING") {
         migrationTimer = window.setTimeout(tick, 1500);
+      } else {
+        // 结束后刷新代次列表：候选代次会出现在「索引代次」里，带着校验 / 激活入口。
+        await loadGenerations();
       }
     } catch {
       stopMigrationPolling();
@@ -317,7 +320,52 @@ function stopMigrationPolling() {
 }
 
 function statusClass(status: string) {
-  return status === "ACTIVE" || status === "READY" ? "ok" : status === "BUILDING" || status === "RUNNING" ? "warn" : status === "FAILED" ? "danger" : "muted";
+  return status === "ACTIVE" ? "ok" : status === "BUILDING" || status === "RUNNING" ? "warn" : status === "FAILED" ? "danger" : "muted";
+}
+
+// 索引重建（切片参数）完成后自动切换代次，READY 就是成功；换 Embedding 的迁移到 READY 只是重建完成，要激活才生效。
+function rebuildStatusClass(status: string) {
+  return status === "READY" ? "ok" : statusClass(status);
+}
+
+function migrationStatusClass(status: string) {
+  return status === "READY" ? "warn" : statusClass(status);
+}
+
+function migrationStatusLabel(status: string) {
+  return status === "READY" ? "READY · 待激活" : status;
+}
+
+function generationLabel(status: string) {
+  return status === "BUILDING" ? "构建中" : status === "ACTIVE" ? "生效中" : status === "RETIRED" ? "已退役" : status === "FAILED" ? "失败" : status;
+}
+
+const migrationCandidateActive = computed(() =>
+  generations.value.some(
+    (generation: any) => generation.generation_id === migration.value?.to_generation_id && generation.status === "ACTIVE",
+  ),
+);
+
+const canActivateMigration = computed(
+  () => migration.value?.status === "READY" && !migrationCandidateActive.value,
+);
+
+function okText(ok: boolean) {
+  return ok ? "通过" : "未通过";
+}
+
+async function activateCandidate(generationId: string) {
+  busy.value = "activate";
+  try {
+    // 激活接口内部会先做四项校验，未通过会拒绝并返回原因。
+    await api.activateGeneration(auth.workspaceId, generationId);
+    toast.ok("校验通过并已激活，新的 Embedding 配置已生效");
+    await Promise.all([loadGenerations(), loadEmbeddingConfigs(), loadSettings()]);
+  } catch (err: any) {
+    toast.err(err?.message || "激活失败，请先查看校验结果");
+  } finally {
+    busy.value = "";
+  }
 }
 </script>
 
@@ -447,7 +495,7 @@ function statusClass(status: string) {
         <div v-if="rebuild" class="list-item" style="margin-top: 10px">
           <div class="list-title">
             重建 {{ rebuild.plan_id.slice(0, 12) }}…
-            <span class="badge" :class="statusClass(rebuild.status)">{{ rebuild.status }}</span>
+            <span class="badge" :class="rebuildStatusClass(rebuild.status)">{{ rebuild.status }}</span>
           </div>
           <div class="list-sub">
             进度 {{ rebuild.processed_documents }} / {{ rebuild.total_documents }} 文档
@@ -469,6 +517,59 @@ function statusClass(status: string) {
     </div>
 
     <section class="card panel" style="margin-top: 16px">
+      <div class="panel-title">
+        <span>索引代次</span>
+        <span class="hint">构建中的候选代次先校验、再激活；已退役的代次可以回滚</span>
+      </div>
+      <div v-if="!generations.length" class="empty">
+        这个知识库还没有索引代次
+        <button class="btn sm soft" :disabled="busy === 'g1'" @click="initG1">初始化默认代次</button>
+      </div>
+      <div v-else class="table-wrap">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>代次</th>
+              <th>状态</th>
+              <th style="width: 220px; text-align: right">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="generation in generations" :key="generation.generation_id">
+              <td class="mono">{{ generation.generation_id.slice(0, 8) }}</td>
+              <td>
+                <span class="badge" :class="statusClass(generation.status)">{{ generationLabel(generation.status) }}</span>
+              </td>
+              <td>
+                <div class="ops" style="justify-content: flex-end">
+                  <template v-if="generation.status === 'BUILDING'">
+                    <button class="link" :disabled="busy === generation.generation_id" @click="validate(generation)">校验</button>
+                    <i></i>
+                    <button class="link" :disabled="busy === generation.generation_id" @click="activate(generation)">激活</button>
+                  </template>
+                  <button v-else-if="generation.status === 'RETIRED'" class="link" @click="openRollback(generation)">
+                    回滚到此代次
+                  </button>
+                  <span v-else class="faint">—</span>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-if="report" class="list-item">
+        <div class="list-title">
+          最近一次校验
+          <span class="badge" :class="report.passed ? 'ok' : 'danger'">{{ report.passed ? "通过" : "未通过" }}</span>
+        </div>
+        <div class="list-sub">
+          数量 {{ okText(report.count_ok) }} · 租户隔离 {{ okText(report.isolation_ok) }} · 引用完整性
+          {{ okText(report.reference_integrity_ok) }} · 样本检索 {{ okText(report.sample_search_ok) }}
+        </div>
+      </div>
+    </section>
+
+    <section class="card panel" style="margin-top: 16px">
       <div class="panel-title">换 Embedding 配置（索引迁移）</div>
       <div class="row" style="margin-bottom: 12px">
         <select v-model="migrationForm.toConfigId" class="select" style="width: 320px">
@@ -480,14 +581,17 @@ function statusClass(status: string) {
         <button class="btn primary sm" :disabled="busy === 'migration' || !selectedKbId" @click="startMigration">
           发起迁移
         </button>
-        <span class="hint">同一目标再次发起即补跑；迁移期间新上传文档会由补跑补齐。</span>
+        <span class="hint">
+          迁移完成后需要「校验并激活」才会生效；迁移期间新上传的文档由补跑补齐。
+          注意：Embedding 配置是整个工作区共用的，切换后其他知识库也要逐个迁移。
+        </span>
       </div>
       <div v-if="migration" class="list-item">
         <div class="list-main">
           <div>
             <div class="list-title">
               计划 {{ migration.plan_id.slice(0, 12) }}…
-              <span class="badge" :class="statusClass(migration.status)">{{ migration.status }}</span>
+              <span class="badge" :class="migrationStatusClass(migration.status)">{{ migrationStatusLabel(migration.status) }}</span>
             </div>
             <div class="list-sub">
               进度 {{ migration.processed_documents }} / {{ migration.total_documents }} 文档 · 任务
@@ -499,12 +603,21 @@ function statusClass(status: string) {
             </div>
           </div>
           <div class="actions">
+            <button
+              v-if="canActivateMigration"
+              class="btn sm primary"
+              :disabled="busy === 'activate'"
+              @click="activateCandidate(migration.to_generation_id)"
+            >
+              校验并激活
+            </button>
             <button class="btn sm ghost" :disabled="migration.status === 'RUNNING'" @click="pollMigration(migration.plan_id)">
               刷新进度
             </button>
             <button
-              v-if="migration.status !== 'RUNNING'"
+              v-if="migration.status !== 'RUNNING' && !migrationCandidateActive"
               class="btn sm soft"
+              :disabled="busy === 'activate'"
               @click="migrationForm.toConfigId = migration.to_config_id; startMigration()"
             >
               补跑

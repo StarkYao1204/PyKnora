@@ -12,10 +12,15 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.orm import sessionmaker
 
-from pyknora.contracts.enums import EmbeddingMigrationStatus, JobStatus, JobType
+from pyknora.contracts.enums import (
+    EmbeddingMigrationStatus,
+    GenerationStatus,
+    JobStatus,
+    JobType,
+)
 from pyknora.contracts.errors import DomainError, ErrorCode
 from pyknora.contracts.identity import AuthContext, AuthzPort
 from pyknora.contracts.knowledge import JobPayloadV1
@@ -34,9 +39,31 @@ from pyknora.modules.retrieval.adapters.index_write import PostgresIndexWriter
 from pyknora.modules.retrieval.generation_build import GenerationBuildService
 from pyknora.modules.retrieval.keyword import tokenize_keywords
 from pyknora.modules.retrieval.migration import EmbeddingMigrationService, MigrationOutcome
-from pyknora.modules.retrieval.models import EmbeddingMigration
+from pyknora.modules.retrieval.models import EmbeddingMigration, IndexGeneration
+from pyknora.modules.retrieval.repository import indexed_chunk_ids
 
 logger = logging.getLogger(__name__)
+
+
+async def fail_plan_candidate(db, plan_id: uuid.UUID) -> None:
+    """计划失败时把它的候选代次一并置为失败。
+
+    否则候选代次会一直挂在 BUILDING：下一个不同参数的重建会被它挡住
+    （「该知识库已有其他构建中的索引代次」），而没有任何入口能把它收掉。
+    """
+    to_generation_id = await db.scalar(
+        select(EmbeddingMigration.to_generation_id).where(EmbeddingMigration.plan_id == plan_id)
+    )
+    if to_generation_id is None:
+        return
+    await db.execute(
+        update(IndexGeneration)
+        .where(
+            IndexGeneration.id == to_generation_id,
+            IndexGeneration.status == GenerationStatus.BUILDING,
+        )
+        .values(status=GenerationStatus.FAILED)
+    )
 
 
 class EmbeddingMigrationRuntime:
@@ -53,11 +80,19 @@ class EmbeddingMigrationRuntime:
         self._session_factory = session_factory
         self._queue = queue
         writer = PostgresIndexWriter(connection_for, assert_current_attempt)
+
+        async def chunk_lister(workspace_id: uuid.UUID, kb_id: uuid.UUID):
+            # 只重嵌入当前生效代次实际索引着的切片：退役代次的切片正文仍保留，不能算进来。
+            chunks = await chunk_store.list_active_chunks(workspace_id, kb_id)
+            async with session_factory() as db:
+                indexed = await indexed_chunk_ids(await db.connection(), workspace_id, kb_id)
+            return [chunk for chunk in chunks if chunk.ref.chunk_id in indexed]
+
         self._service = EmbeddingMigrationService(
             session_factory,
             authz,
             model_config,
-            chunk_lister=chunk_store.list_active_chunks,
+            chunk_lister=chunk_lister,
             embedder=embedder,
             tokenize=tokenize_keywords,
             writer=writer,
@@ -131,4 +166,5 @@ class EmbeddingMigrationRuntime:
                     updated_at=now,
                 )
             )
+            await fail_plan_candidate(db, payload.target_id)
             await db.commit()

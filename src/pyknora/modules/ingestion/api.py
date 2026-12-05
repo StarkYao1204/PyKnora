@@ -33,7 +33,7 @@ from pyknora.contracts.errors import DomainError, ErrorCode
 from pyknora.contracts.identity import AuthContext, AuthzPort
 from pyknora.contracts.ingestion import JobStatusView, UploadAcceptedResponse
 from pyknora.contracts.knowledge import JobPayloadV1, VersionDecision, VersionRef
-from pyknora.modules.ingestion.jobs import load_job
+from pyknora.modules.ingestion.jobs import load_job, load_open_job
 from pyknora.modules.ingestion.models import IngestJob, JobAttempt, SourceBlob
 from pyknora.modules.ingestion.parsing import is_legacy_doc
 from pyknora.modules.ingestion.queue import resolve_queue
@@ -63,6 +63,26 @@ _ALLOWED_SUFFIXES = (
 # 分块读取大小：1MB。在「系统调用次数」与「单次内存峰值」之间取平衡，
 # 30MB 文件只需 30 次读，峰值内存 1MB 而不是 30MB。
 _READ_BLOCK = 1 << 20
+
+# 文档标题列宽（documents.title 为 VARCHAR(255)）。
+_MAX_TITLE_CHARS = 255
+
+
+def _upload_title(filename: str | None) -> str:
+    """上传文件名 → 文档标题：只取文件名部分，去掉不可见字符。
+
+    标题是版本判定的键，也是给用户看的名字。客户端可能把整段路径或控制字符放进
+    filename，这里统一清掉；超长文件名在受理入口直接拒绝，而不是落库时才报错。
+    """
+    name = (filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = "".join(char for char in name if char.isprintable()).strip()
+    return name or "untitled.txt"
+
+
+async def _open_job(container: Any, ctx: AuthContext, version_id: uuid.UUID) -> IngestJob | None:
+    """该版本仍在排队或执行中的入库任务。"""
+    async with container.session_factory() as db:
+        return await load_open_job(db, workspace_id=ctx.workspace_id, version_id=version_id)
 
 
 async def _read_limited(file: UploadFile, limit: int) -> bytes:
@@ -190,7 +210,12 @@ async def _accept_upload(
     """上传受理主体：路径路由与个人库路由共用。"""
     await authz.require_kbs(ctx, [kb_id], GrantLevel.WRITE)
 
-    filename = (file.filename or "untitled.txt").strip()
+    filename = _upload_title(file.filename)
+    if len(filename) > _MAX_TITLE_CHARS:
+        raise DomainError(
+            ErrorCode.INVALID_REQUEST,
+            f"文件名过长：最多 {_MAX_TITLE_CHARS} 个字符，请重命名后重新上传。",
+        )
     lower_name = filename.lower()
     if lower_name.endswith(".doc"):
         # 老 Word 二进制格式：解析链不接，按 415 明确提示另存。
@@ -272,6 +297,9 @@ async def _accept_upload(
 
     # ── 登记文档与版本：走知识模块的 service（不在 A 的目录，无法并入下面的事务）──
     if decision.document_id is None:
+        # 先确认知识库有可写代次与 Embedding 配置：缺配置时在登记任何东西之前就报错，
+        # 而不是留下一个永远停在「排队中」、却没有任何任务会去处理的版本。
+        await container.ensure_default_generation(ctx, kb_id)
         doc = await container.documents.create_document(
             ctx, kb_id=kb_id, title=filename, source_type="upload"
         )
@@ -290,6 +318,10 @@ async def _accept_upload(
         if version.status == VersionStatus.READY.value:
             # 内容命中了历史已入库版本（例如用户重传旧文件想「回滚」）：不生成新版本、
             # 不重新排队，也不切生效指针——否则前端会提示「新版本已受理」却永远不生效。
+            active = next((item for item in existing_versions if item.is_active), None)
+            note = f"内容与历史版本 v{version.version_no} 一致，未重新入库。"
+            if active is not None:
+                note += f"当前生效的是 v{active.version_no}，上传旧文件不会切换生效版本。"
             body = UploadAcceptedResponse(
                 job_id=None,
                 verdict=VersionVerdict.UNCHANGED.value,
@@ -299,6 +331,26 @@ async def _accept_upload(
                 job_status="SKIPPED",
                 version_no=version.version_no,
                 is_new_version=False,
+                note=note,
+            )
+            return JSONResponse(
+                status_code=status.HTTP_200_OK, content=body.model_dump(mode="json")
+            )
+        await container.ensure_default_generation(ctx, kb_id)
+        # 这个版本已经有任务在排队或执行：返回原任务，不重复排队——
+        # 否则同一版本会被并行入库两遍，版本状态也会被翻回「排队中」。
+        open_job = await _open_job(container, ctx, version.version_id)
+        if open_job is not None:
+            body = UploadAcceptedResponse(
+                job_id=open_job.job_id,
+                verdict=decision.verdict.value,
+                document_id=document_id,
+                version_id=version.version_id,
+                content_sha256=content_sha256,
+                job_status="QUEUED",
+                version_no=version.version_no,
+                is_new_version=False,
+                note="该版本正在入库，已返回原有任务。",
             )
             return JSONResponse(
                 status_code=status.HTTP_200_OK, content=body.model_dump(mode="json")
@@ -317,6 +369,7 @@ async def _accept_upload(
             )
             await db.commit()
     else:
+        await container.ensure_default_generation(ctx, kb_id)
         version = await container.documents.register_version(
             ctx,
             document_id=document_id,
@@ -324,9 +377,6 @@ async def _accept_upload(
             status=VersionStatus.QUEUED,
         )
         is_new_version = True
-
-    # 确保知识库已有生效索引代次：Worker 写索引时要靠它。并发下由唯一索引仲裁。
-    await container.ensure_default_generation(ctx, kb_id)
 
     job_id = uuid.uuid4()
     payload = JobPayloadV1(

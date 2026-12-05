@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pyknora.contracts.enums import IngestStage, JobStatus
+from pyknora.contracts.enums import IngestStage, JobStatus, JobType
 from pyknora.contracts.ingestion import JobStatusView
 
 from .models import IngestJob, JobAttempt
@@ -69,6 +69,30 @@ def _failure_reason(attempt: JobAttempt | None) -> str | None:
         return None
     reason = attempt.failure.get("reason")
     return reason if isinstance(reason, str) else None
+
+
+async def load_open_job(
+    db: AsyncSession, *, workspace_id: uuid.UUID, version_id: uuid.UUID
+) -> IngestJob | None:
+    """该版本仍在排队或执行中的入库任务。
+
+    同一版本重复上传时复用它，不再新建任务：否则同一版本会被并行入库两遍，
+    版本状态也会在执行中被翻回「排队中」。
+    """
+    return (
+        (
+            await db.execute(
+                select(IngestJob).where(
+                    IngestJob.workspace_id == workspace_id,
+                    IngestJob.target_id == version_id,
+                    IngestJob.job_type == JobType.INGEST_FILE.value,
+                    IngestJob.status.in_([JobStatus.QUEUED.value, JobStatus.RUNNING.value]),
+                )
+            )
+        )
+        .scalars()
+        .first()
+    )
 
 
 async def load_job(

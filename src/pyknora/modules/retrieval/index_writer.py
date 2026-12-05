@@ -4,17 +4,22 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from pyknora.contracts.errors import DomainError, ErrorCode
 from pyknora.contracts.retrieval import SearchEntry
 
 if TYPE_CHECKING:
     from uuid import UUID
 
     from pyknora.contracts.knowledge import VersionRef
+
+
+# 可写代次：候选代次（构建中）与生效代次；已退役 / 失败的代次不再接收写入。
+_WRITABLE_STATUSES = frozenset({"BUILDING", "ACTIVE"})
 
 
 _UPSERT = text("""
@@ -132,8 +137,35 @@ async def upsert_entries(
     result = await connection.execute(_UPSERT, {"entries": encoded, "generation_id": generation_id})
     written = result.scalar_one()
     if written != len(entries):
-        raise ValueError("目标索引代次不可写，或与索引批次的工作区、知识库或 Embedding 配置不一致")
+        await _reject_unwritten(connection, generation_id)
     return written
+
+
+# 写入条数不足时用来区分原因：是代次刚刚被切换，还是 Embedding 配置对不上。
+_WRITABLE_GENERATION = text("""
+    SELECT status, config_fingerprint ->> 'embedding_config_id' AS embedding_config_id
+      FROM index_generations
+     WHERE id = :generation_id
+""")
+
+
+async def _reject_unwritten(connection: AsyncConnection, generation_id: UUID) -> NoReturn:
+    """条目没有全部写进目标代次：给出可区分的原因，而不是一句笼统的「不可写」。"""
+    state = (
+        (await connection.execute(_WRITABLE_GENERATION, {"generation_id": generation_id}))
+        .mappings()
+        .first()
+    )
+    if state is None or state["status"] not in _WRITABLE_STATUSES:
+        # 重建 / 迁移刚切换了代次，任务之前解析到的那一个已经退役。
+        # 任务重排后会重新解析到新的生效代次，所以按可重试处理，而不是判失败让用户重传。
+        raise DomainError(
+            ErrorCode.INVALID_STATE, "索引代次刚刚切换，任务将重新执行", retryable=True
+        )
+    raise DomainError(
+        ErrorCode.MODEL_MIGRATION_REQUIRED,
+        "知识库生效索引使用的 Embedding 配置与当前配置不一致，请先完成索引迁移",
+    )
 
 
 async def delete_version_entries(

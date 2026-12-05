@@ -152,7 +152,8 @@ class RegistrationService:
         # 先限流再比对，避免对验证码进行在线穷举；计数独立提交，业务失败不抹除。
         await self._consume_throttle(f"register-admin:{client_ip or '__unknown__'}")
         async with self._tx() as session:
-            if not hmac.compare_digest(admin_code, expected_code):
+            # 按字节比较：compare_digest 遇到含非 ASCII 字符的 str 会抛 TypeError（变成 500）。
+            if not hmac.compare_digest(admin_code.encode("utf-8"), expected_code.encode("utf-8")):
                 raise DomainError(ErrorCode.ADMIN_CODE_INVALID, "管理员验证码不正确。")
             name = normalize_username(username)
             if await self._users.get_by_username(session, name) is not None:

@@ -103,13 +103,14 @@ async function submit() {
   try {
     const body = await api.upload(auth.workspaceId, selectedKb.value, file.value);
     if (body.job_status === "SKIPPED") {
-      status.value = "内容未变化，已跳过入库";
-      toast.ok("内容未变化，无需重复入库");
+      // 服务端可能附带说明（例如「内容与历史版本一致，但当前生效的是别的版本」），原样告诉用户。
+      status.value = body.note || "内容未变化，已跳过入库";
+      toast.ok(body.note || "内容未变化，无需重复入库");
       emit("done", body);
       busy.value = false;
       return;
     }
-    status.value = "已受理，等待后台入库…";
+    status.value = body.note || "已受理，等待后台入库…";
     poll(body.job_id);
   } catch (err) {
     busy.value = false;
@@ -129,8 +130,10 @@ function poll(jobId: string) {
         stopPolling();
         busy.value = false;
         if (job.status === "SUCCEEDED") {
+          // 成功时 failure_reason 字段承载的是提示（例如「PDF 有若干页没有可提取的文字」）。
+          if (job.failure_reason) toast.info(job.failure_reason);
           toast.ok("入库完成，已可检索");
-          status.value = "入库完成";
+          status.value = job.failure_reason ? `入库完成；${job.failure_reason}` : "入库完成";
           emit("done", job);
           emit("update:modelValue", false);
         } else {

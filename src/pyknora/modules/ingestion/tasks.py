@@ -18,6 +18,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
@@ -37,12 +39,15 @@ from pyknora.contracts.knowledge import (
 )
 from pyknora.contracts.models import ModelProviderPort
 from pyknora.contracts.retrieval import IndexCleanupPort, IndexWritePort
+from pyknora.shared.heartbeat import HEARTBEAT_INTERVAL_SECONDS, run_with_heartbeat
 
 from .chunk_store import ChunkStore
 from .chunking import chunk_policy_for
 from .cleanup import CLEANUP_BATCH_SIZE, CleanupStore
-from .failures import classify_failure
+from .failures import TIMEOUT, classify_failure
 from .service import Tokenizer, build_entries
+
+logger = logging.getLogger(__name__)
 
 # ── 本地编排端口（不放 contracts，避免改共享文件）──────────────────────────
 
@@ -107,10 +112,47 @@ FAIL_STALE = "stale"
 RETRY_BASE_DELAY_SECONDS = 30
 RETRY_MAX_DELAY_SECONDS = 600
 
+# 协程被取消（软超时、进程级中断）时登记的失败原因。
+INTERRUPTED_REASON = "任务执行被中断（超时或进程取消），未完成"
+
 
 def retry_delay_for(attempt_no: int, base: int = RETRY_BASE_DELAY_SECONDS) -> int:
     """第 1 次失败等 30 秒，第 2 次 60 秒，以此类推，上限 600 秒。"""
     return min(base * 2 ** max(attempt_no - 1, 0), RETRY_MAX_DELAY_SECONDS)
+
+
+def _join_notes(notes: list[str]) -> str | None:
+    """解析提示合并成一句话；没有提示时为空，任务详情照旧不带说明。"""
+    return "；".join(note for note in notes if note) or None
+
+
+async def _record_interruption(
+    uow: UnitOfWork,
+    deps: TaskDeps,
+    payload: JobPayloadV1,
+    attempt: AttemptRef,
+    ref: VersionRef | None,
+) -> None:
+    """协程被取消后，把任务（以及入库任务的版本）登记为超时失败。
+
+    尽力而为：登记本身失败只记日志，取消照常向上传播，任务由巡检按卡死收尾。
+    """
+    try:
+        async with uow.transaction() as tx:
+            verdict = await deps.job_control.fail(
+                payload,
+                attempt,
+                error_class=TIMEOUT,
+                reason=INTERRUPTED_REASON,
+                retryable=False,
+                retry_delay_s=0,
+                max_auto_retries=0,
+                tx=tx,
+            )
+            if verdict == FAIL_TERMINAL and ref is not None:
+                await deps.version_status.mark_failed(deps.ctx, ref, tx)
+    except Exception:  # noqa: BLE001 - 中断后的收尾不能再抛出新的异常盖住取消
+        logger.exception("任务被中断后登记超时失败未成功：job_id=%s", payload.job_id)
 
 
 # ── 编排结果与依赖 ──────────────────────────────────────────────────────
@@ -151,6 +193,8 @@ class TaskDeps:
     auto_retry_budget: int = 2
     # 退避重试的起始等待（秒），每次翻倍；由配置注入，测试可调小。
     retry_base_delay: int = RETRY_BASE_DELAY_SECONDS
+    # 慢阶段（整篇嵌入）期间回写心跳的间隔（秒）；巡检的卡死阈值远大于它。
+    heartbeat_interval_seconds: float = HEARTBEAT_INTERVAL_SECONDS
     # 版本判定仍留位不调用（JobPayloadV1 缺 document_name/content_sha256）。
     version_judge: VersionJudgePort | None = None
     # 发布已接通：注入 PublishPort 后，在索引写入成功、同一事务内切换生效版本。
@@ -224,8 +268,23 @@ async def run_ingest_file(payload: JobPayloadV1, deps: TaskDeps, uow: UnitOfWork
         # 先取当前可写代次：切片 ID 与索引条目都按代次隔离，重建不会覆盖旧正文。
         async with uow.transaction() as tx:
             generation_id = await deps.generation_resolver.active_generation(payload, tx)
-        entries = await build_entries(
-            deps.ctx, ref, chunks, deps.model_provider, deps.tokenize, generation_id=generation_id
+
+        async def heartbeat() -> None:
+            # 整篇嵌入可能连续几分钟不出进度：定时回写心跳，巡检才不会把慢任务当成卡死。
+            async with uow.transaction() as own:
+                await deps.job_control.stage(attempt, IngestStage.EMBED, own)
+
+        entries = await run_with_heartbeat(
+            lambda: build_entries(
+                deps.ctx,
+                ref,
+                chunks,
+                deps.model_provider,
+                deps.tokenize,
+                generation_id=generation_id,
+            ),
+            heartbeat,
+            interval_seconds=deps.heartbeat_interval_seconds,
         )
 
         # 事务②：正文、索引、发布、终结同进同退。先写后发：索引写成功才切生效版本；
@@ -240,8 +299,16 @@ async def run_ingest_file(payload: JobPayloadV1, deps: TaskDeps, uow: UnitOfWork
             if deps.publisher is not None:
                 await deps.publisher.activate_version(deps.ctx, ref, tx)
             await report(IngestStage.DONE, tx)
-            await deps.job_control.finish(attempt, JobStatus.SUCCEEDED, None, tx)
+            # 解析提示（例如被跳过的页）随成功一起落库，由任务详情带给用户。
+            await deps.job_control.finish(
+                attempt, JobStatus.SUCCEEDED, _join_notes(parsed.notes), tx
+            )
         return TaskOutcome(status=JobStatus.SUCCEEDED, written=written, stages=tuple(seen))
+    except asyncio.CancelledError:
+        # 协程被取消（软超时、进程级中断）：``except Exception`` 接不住它。先尽量把任务与版本
+        # 收敛为超时失败再原样抛出，否则任务会一直停在 RUNNING，直到被巡检当作卡死重排。
+        await _record_interruption(uow, deps, payload, attempt, ref)
+        raise
     except Exception as exc:  # noqa: BLE001 - 任务边界：任何失败都收敛为 FAILED + 可读原因
         kind = classify_failure(exc)
         reason = f"{type(exc).__name__}: {exc}"
@@ -351,6 +418,9 @@ async def _run_cleanup(payload: JobPayloadV1, deps: TaskDeps, uow: UnitOfWork) -
         return TaskOutcome(
             status=JobStatus.SUCCEEDED, written=removed, stages=(IngestStage.CLEANUP,)
         )
+    except asyncio.CancelledError:
+        await _record_interruption(uow, deps, payload, attempt, None)
+        raise
     except Exception as exc:  # noqa: BLE001 - 任务边界：任何失败都收敛为失败 / 重试
         kind = classify_failure(exc)
         reason = f"{type(exc).__name__}: {exc}"

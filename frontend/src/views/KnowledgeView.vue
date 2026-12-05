@@ -245,6 +245,7 @@ async function pollNewVersion(jobId: string) {
       if (["SUCCEEDED", "FAILED", "CANCELLED"].includes(job.status)) {
         stopVersionPolling();
         if (job.status === "SUCCEEDED") {
+          if (job.failure_reason) toast.info(job.failure_reason);
           toast.ok("新版本已入库并生效");
         } else {
           toast.err(
@@ -275,7 +276,9 @@ async function uploadNewVersion(doc: DocRow) {
     try {
       const result = await api.upload(auth.workspaceId, doc.kb_id, file, doc.document_id);
       if (result?.job_status === "SKIPPED") {
-        toast.ok("内容与已有版本一致，未生成新版本");
+        toast.ok(result.note || "内容与已有版本一致，未生成新版本");
+      } else if (result?.note) {
+        toast.info(result.note);
       } else {
         toast.ok(`新版本 v${result?.version_no ?? "?"} 已受理，正在后台入库`);
         if (result?.job_id) void pollNewVersion(result.job_id);

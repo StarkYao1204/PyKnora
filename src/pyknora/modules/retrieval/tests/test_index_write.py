@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
+from pyknora.contracts.errors import DomainError
 from pyknora.contracts.knowledge import SourceRef, VersionRef
 from pyknora.contracts.retrieval import SearchEntry
 from pyknora.modules.retrieval.adapters.index_write import PostgresIndexWriter
@@ -79,12 +80,35 @@ class IndexWriterTests(IsolatedAsyncioTestCase):
         self.connection.execute.assert_not_awaited()
 
     async def test_rejects_a_batch_without_a_matching_writable_generation(self):
-        self.connection.execute.return_value.scalar_one.return_value = 0
-        with self.assertRaisesRegex(ValueError, "目标索引代次不可写"):
+        """没写全时分两种原因：配置对不上要迁移，代次刚切换则可重试。"""
+        mismatched = Mock()
+        mismatched.mappings.return_value.first.return_value = {
+            "status": "ACTIVE",
+            "embedding_config_id": str(uuid4()),
+        }
+        self.connection.execute.side_effect = [
+            Mock(scalar_one=Mock(return_value=0)),
+            mismatched,
+        ]
+        with self.assertRaises(DomainError) as raised:
             await self.writer.upsert_pending(
                 self.attempt, self.generation_id, [self.entry], self.tx
             )
+        self.assertEqual(raised.exception.code, "MODEL_MIGRATION_REQUIRED")
+        self.assertFalse(raised.exception.retryable)
         self.connection.commit.assert_not_awaited()
+
+        switched = Mock()
+        switched.mappings.return_value.first.return_value = {"status": "RETIRED"}
+        self.connection.execute.side_effect = [
+            Mock(scalar_one=Mock(return_value=0)),
+            switched,
+        ]
+        with self.assertRaises(DomainError) as raised:
+            await self.writer.upsert_pending(
+                self.attempt, self.generation_id, [self.entry], self.tx
+            )
+        self.assertTrue(raised.exception.retryable)
 
     async def test_rejects_cross_workspace_mixed_version_and_duplicate_chunks(self):
         batches = (

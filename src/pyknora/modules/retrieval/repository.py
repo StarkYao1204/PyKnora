@@ -309,6 +309,40 @@ def candidate_versions(ref: GenerationRef, active_version_ids: frozenset[UUID]) 
     )
 
 
+async def indexed_chunk_ids(
+    connection: AsyncConnection, workspace_id: UUID, kb_id: UUID
+) -> set[UUID]:
+    """知识库当前生效代次实际索引着的切片 ID。
+
+    代次退役后旧切片正文仍保留（旧引用要能读到），所以「文档的生效版本有哪些切片」
+    会把历史代次的切片也算进去。换 Embedding 配置时用它约束待重嵌入的范围，
+    避免把旧代次的切片重复写进候选代次。
+    """
+    active = (
+        (
+            await connection.execute(
+                select(IndexGeneration.id).where(
+                    IndexGeneration.workspace_id == workspace_id,
+                    IndexGeneration.kb_id == kb_id,
+                    IndexGeneration.status == GenerationStatus.ACTIVE,
+                )
+            )
+        )
+        .scalars()
+        .one_or_none()
+    )
+    if active is None:
+        return set()
+    chunk_ids = await connection.scalars(
+        select(_ENTRIES.c.chunk_id).where(
+            _ENTRIES.c.workspace_id == workspace_id,
+            _ENTRIES.c.kb_id == kb_id,
+            _ENTRIES.c.generation_id == active,
+        )
+    )
+    return set(chunk_ids.all())
+
+
 async def generation_entries(
     connection: AsyncConnection, generation_id: UUID, version_ids: frozenset[UUID]
 ) -> list:

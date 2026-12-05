@@ -55,9 +55,10 @@ def _failure(reason: str | None) -> str | None:
 # ── 领取（事务①）─────────────────────────────────────────────────────────
 
 # 领取：条件更新 + 同时校验工作区/知识库/文档仍有效，任一失效则领不到。
+# 领取即清掉下次重试时间：它只描述「排队等待重试」，运行中的任务不该再带着它。
 _CLAIM_JOB = text("""
     UPDATE ingest_jobs
-       SET status = 'RUNNING', updated_at = now()
+       SET status = 'RUNNING', next_retry_at = NULL, updated_at = now()
      WHERE job_id = :job_id AND workspace_id = :workspace_id
        AND status = 'QUEUED' AND expected_attempt_no = :attempt_no
        AND EXISTS (
@@ -75,11 +76,22 @@ _CLAIM_JOB = text("""
     RETURNING job_id
 """)
 
-# 清理任务领取：此时文档 / 知识库已软删，不能沿用入库的「必须存活」门禁；
+# 清理、迁移、重建任务的领取：载荷里没有文档 / 版本，不能沿用入库的「必须存活」门禁；
 # 只校验任务行本身与尝试号。删除语句自己带软删守卫，误执行也不会误删。
 _CLAIM_CLEANUP_JOB = text("""
     UPDATE ingest_jobs
-       SET status = 'RUNNING', updated_at = now()
+       SET status = 'RUNNING', next_retry_at = NULL, updated_at = now()
+     WHERE job_id = :job_id AND workspace_id = :workspace_id
+       AND status = 'QUEUED' AND expected_attempt_no = :attempt_no
+    RETURNING job_id
+""")
+
+# 领取失败后任务行仍是「排队中且尝试号一致」：拦住它的是失效门禁（文档 / 知识库已删除、
+# 版本不存在）。这类任务不会再有任何流程推进，若原样留着会被巡检当作丢消息无限补投，
+# 所以直接收敛为 CANCELLED。
+_CANCEL_UNCLAIMABLE_JOB = text("""
+    UPDATE ingest_jobs
+       SET status = 'CANCELLED', next_retry_at = NULL, finished_at = now(), updated_at = now()
      WHERE job_id = :job_id AND workspace_id = :workspace_id
        AND status = 'QUEUED' AND expected_attempt_no = :attempt_no
     RETURNING job_id
@@ -122,9 +134,11 @@ _FINISH_ATTEMPT = text("""
 """)
 
 # 带尝试号条件：只有「仍是当前尝试」才能把任务判为成功；否则一行都更新不到。
+# 成功时清掉重试过程中留下的错误类别与下次重试时间，避免终态任务还带着「上次失败」的字段。
 _FINISH_JOB = text("""
     UPDATE ingest_jobs
-       SET status = :status, updated_at = now(), finished_at = now()
+       SET status = :status, last_error_class = NULL, next_retry_at = NULL,
+           updated_at = now(), finished_at = now()
      WHERE job_id = :job_id AND workspace_id = :workspace_id
        AND status = 'RUNNING' AND expected_attempt_no = :attempt_no
 """)
@@ -155,11 +169,40 @@ _RESCHEDULE_JOB = text("""
 
 _FAIL_JOB = text("""
     UPDATE ingest_jobs
-       SET status = 'FAILED', finished_at = now(), last_error_class = :error_class,
-           updated_at = now()
+       SET status = 'FAILED', finished_at = now(), next_retry_at = NULL,
+           last_error_class = :error_class, updated_at = now()
      WHERE job_id = :job_id AND workspace_id = :workspace_id
        AND status = 'RUNNING' AND expected_attempt_no = :attempt_no
 """)
+
+# 因失效门禁被取消的任务：补一条已关闭的尝试，把原因带给任务详情接口。
+_CANCELLED_ATTEMPT = text("""
+    INSERT INTO job_attempts
+        (attempt_id, job_id, workspace_id, attempt_no, status, current_stage, failure, started_at, finished_at)
+    VALUES (:attempt_id, :job_id, :workspace_id, :attempt_no, 'CANCELLED', 'QUEUED',
+            CAST(:failure AS json), now(), now())
+    ON CONFLICT (job_id, attempt_no) DO UPDATE
+        SET status = 'CANCELLED', current_stage = 'QUEUED', failure = EXCLUDED.failure, finished_at = now()
+""")
+
+_UNCLAIMABLE_REASON = "任务目标已失效（文档或知识库已删除），未执行"
+
+
+async def _cancel_queued(conn: AsyncConnection, payload: JobPayloadV1, reason: str) -> bool:
+    """仅在任务仍是「排队中且尝试号一致」时把它收敛为 CANCELLED，并记下原因。"""
+    attempt = make_attempt(payload)
+    params = {
+        "attempt_id": attempt.attempt_id,
+        "job_id": payload.job_id,
+        "workspace_id": payload.workspace_id,
+        "attempt_no": payload.expected_attempt_no,
+        "failure": json.dumps({"reason": reason}, ensure_ascii=False),
+    }
+    cancelled = await conn.execute(_CANCEL_UNCLAIMABLE_JOB, params)
+    if cancelled.scalar_one_or_none() is None:
+        return False
+    await conn.execute(_CANCELLED_ATTEMPT, params)
+    return True
 
 
 class PostgresJobControl:
@@ -167,22 +210,24 @@ class PostgresJobControl:
 
     async def claim(self, payload: JobPayloadV1, tx: object) -> AttemptRef | None:
         conn = connection_for(tx)
-        cleanup = payload.job_type in (
+        # 清理、迁移、重建任务的载荷没有文档 / 版本，只校验任务行本身；入库任务才走存活门禁。
+        no_gate = payload.job_type in (
             JobType.CLEANUP_DOCUMENT,
             JobType.CLEANUP_KB,
             JobType.MIGRATE_EMBEDDING,
+            JobType.REBUILD_INDEX,
         )
-        result = await conn.execute(
-            _CLAIM_CLEANUP_JOB if cleanup else _CLAIM_JOB,
-            {
-                **_scope(payload),
-                "job_id": payload.job_id,
-                "attempt_no": payload.expected_attempt_no,
-            },
-        )
-        if result.scalar_one_or_none() is None:
-            return None  # 任务已被领取/尝试号过期，或工作区/库/文档已失效
         attempt = make_attempt(payload)
+        scope = {
+            **_scope(payload),
+            "job_id": payload.job_id,
+            "attempt_no": payload.expected_attempt_no,
+        }
+        result = await conn.execute(_CLAIM_CLEANUP_JOB if no_gate else _CLAIM_JOB, scope)
+        if result.scalar_one_or_none() is None:
+            # 已被别的 Worker 领走或尝试号过期：不动任务行；只是门禁拦住：收敛为 CANCELLED。
+            await _cancel_queued(conn, payload, _UNCLAIMABLE_REASON)
+            return None
         await conn.execute(
             _UPSERT_ATTEMPT,
             {
@@ -193,6 +238,14 @@ class PostgresJobControl:
             },
         )
         return attempt
+
+    async def cancel_queued(self, payload: JobPayloadV1, reason: str, tx: object) -> bool:
+        """把仍在排队的任务收敛为 CANCELLED。
+
+        计划已失效或已结束的迁移 / 重建任务走这里：否则任务行永远停在 QUEUED，
+        被巡检当作丢消息无限补投。任务已不在排队（别的 Worker 领走或尝试号已变）时不做任何事。
+        """
+        return await _cancel_queued(connection_for(tx), payload, reason)
 
     async def stage(self, attempt: AttemptRef, stage: IngestStage, tx: object) -> None:
         conn = connection_for(tx)

@@ -9,11 +9,12 @@
 
 状态机：``RUNNING`` → ``READY``（重建完成，待校验 / 激活）或 ``FAILED``。
 同一目标配置再次发起：RUNNING 幂等返回原计划，READY 复用候选代次补跑，
-FAILED 新建候选代次与计划。
+FAILED 新建候选代次与计划；任务已结束却仍挂在 RUNNING 的孤儿计划会被自动关闭。
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import uuid
@@ -51,8 +52,12 @@ from pyknora.contracts.retrieval import (
     IndexWritePort,
     SearchEntry,
 )
-from pyknora.modules.retrieval.generation_build import GenerationBuildService
+from pyknora.modules.retrieval.generation_build import (
+    GenerationBuildService,
+    close_orphan_plan,
+)
 from pyknora.modules.retrieval.models import EmbeddingMigration, IndexGeneration
+from pyknora.shared.heartbeat import run_with_heartbeat
 from pyknora.shared.web.errors import forbidden, invalid_request, invalid_state, not_found
 
 logger = logging.getLogger(__name__)
@@ -61,6 +66,9 @@ logger = logging.getLogger(__name__)
 EMBED_BATCH_SIZE = 32
 # 迁移失败按确定性处理：人工重新发起，不在后台空转。
 _PERMANENT = "PERMANENT"
+# 迁移期间知识库可能有新上传：每轮处理完当前生效的切片后再复核，最多补齐这么多轮。
+_MAX_CATCH_UP_PASSES = 5
+_INTERRUPTED_REASON = "任务执行被中断（超时或进程取消），迁移未完成"
 
 
 class MigrationChunkLike(Protocol):
@@ -74,6 +82,8 @@ class MigrationJobControl(Protocol):
     """迁移任务状态写入口；实现同入库的 PostgresJobControl。"""
 
     def claim(self, payload: JobPayloadV1, tx: object) -> Awaitable[AttemptRef | None]: ...
+
+    def cancel_queued(self, payload: JobPayloadV1, reason: str, tx: object) -> Awaitable[bool]: ...
 
     def stage(self, attempt: AttemptRef, stage: IngestStage, tx: object) -> Awaitable[None]: ...
 
@@ -237,8 +247,13 @@ class EmbeddingMigrationService:
         )
         if latest is not None:
             if latest["status"] is EmbeddingMigrationStatus.RUNNING:
-                payload = self._payload(ctx, latest["plan_id"], latest["job_id"], kb_id)
-                return payload, _view_of(latest), True
+                # 计划挂在 RUNNING 但任务已经结束：孤儿计划，关掉它再允许新建。
+                orphan = await close_orphan_plan(
+                    conn, latest["plan_id"], latest["job_id"], latest["to_generation_id"]
+                )
+                if not orphan:
+                    payload = self._payload(ctx, latest["plan_id"], latest["job_id"], kb_id)
+                    return payload, _view_of(latest), True
             if latest["status"] is EmbeddingMigrationStatus.READY:
                 plan_id = latest["plan_id"]
                 await conn.execute(
@@ -367,13 +382,18 @@ class EmbeddingMigrationService:
                 or row["job_id"] != payload.job_id
                 or payload.kb_id is None
             ):
+                # 计划已结束或换了任务号：把仍在排队的任务收掉，否则巡检会无限补投。
+                await self._cancel_queued(conn, payload, "迁移计划已失效或已结束，未执行")
+                await db.commit()
                 return MigrationOutcome(
-                    status=JobStatus.SUCCEEDED, reason="迁移计划已失效或已结束，跳过"
+                    status=JobStatus.CANCELLED, reason="迁移计划已失效或已结束，跳过"
                 )
             attempt = await self._jobs.claim(payload, conn)
             await db.commit()
         if attempt is None:
-            return MigrationOutcome(status=JobStatus.SUCCEEDED, reason="迁移任务尝试已失效，跳过")
+            return MigrationOutcome(
+                status=JobStatus.CANCELLED, reason="迁移任务已被领取或尝试号已过期，跳过"
+            )
 
         created_at = row["created_at"]
         if created_at.tzinfo is None:
@@ -393,39 +413,52 @@ class EmbeddingMigrationService:
             generation_id=row["to_generation_id"],
         )
         written = 0
+        # 已重嵌入的版本与文档。迁移期间知识库可能有新上传：每轮处理完当前生效的切片后再复核，
+        # 没覆盖到的再补一轮（有上限），减少「迁移期间新上传的文档不在候选代次里」的情况。
+        done: set[uuid.UUID] = set()
+        seen_documents: set[uuid.UUID] = set()
         try:
-            chunks = await self._chunk_lister(payload.workspace_id, row["kb_id"])
-            documents: dict[uuid.UUID, dict[uuid.UUID, list[MigrationChunkLike]]] = {}
-            for chunk in chunks:
-                ref = chunk.ref
-                documents.setdefault(ref.document_id, {}).setdefault(ref.version_id, []).append(
-                    chunk
-                )
-            await self._update_progress(row["plan_id"], total=len(documents), processed=0, failed=0)
-
-            processed = 0
-            for versions in documents.values():
-                for version_id, version_chunks in versions.items():
-                    entries = await self._entries(ctx, version_id, version_chunks, plan)
-                    if entries:
-                        per_version = AttemptRef(
-                            workspace_id=payload.workspace_id,
-                            job_id=payload.job_id,
-                            attempt_id=attempt.attempt_id,
-                            attempt_no=attempt.attempt_no,
-                            target_id=version_id,
+            for _pass in range(_MAX_CATCH_UP_PASSES):
+                documents = await self._pending_versions(payload, generation, done)
+                if not documents:
+                    break
+                seen_documents.update(documents)
+                for document_id, versions in documents.items():
+                    for version_id, version_chunks in versions.items():
+                        heartbeat = self._heartbeat(payload, attempt)
+                        entries = await run_with_heartbeat(
+                            lambda: self._entries(ctx, version_id, version_chunks, plan),
+                            heartbeat,
                         )
-                        async with self._session_factory() as db:
-                            conn = await db.connection()
-                            written += await self._writer.upsert_pending(
-                                per_version, generation.generation_id, entries, conn, plan
+                        if entries:
+                            per_version = AttemptRef(
+                                workspace_id=payload.workspace_id,
+                                job_id=payload.job_id,
+                                attempt_id=attempt.attempt_id,
+                                attempt_no=attempt.attempt_no,
+                                target_id=version_id,
                             )
-                            await self._jobs.stage(attempt, IngestStage.EMBED, conn)
-                            await db.commit()
-                processed += 1
-                await self._update_progress(
-                    row["plan_id"], total=len(documents), processed=processed, failed=0
-                )
+                            async with self._session_factory() as db:
+                                conn = await db.connection()
+                                written += await self._writer.upsert_pending(
+                                    per_version, generation.generation_id, entries, conn, plan
+                                )
+                                await self._jobs.stage(attempt, IngestStage.EMBED, conn)
+                                await db.commit()
+                        done.add(version_id)
+                    await self._update_progress(
+                        row["plan_id"],
+                        total=len(seen_documents),
+                        processed=len(seen_documents)
+                        - sum(
+                            1
+                            for pending_id, pending_versions in documents.items()
+                            if any(version not in done for version in pending_versions)
+                        ),
+                        failed=0,
+                    )
+            else:
+                raise invalid_state("迁移期间知识库持续有新文档入库，请在上传结束后重新发起。")
 
             async with self._session_factory() as db:
                 conn = await db.connection()
@@ -435,8 +468,8 @@ class EmbeddingMigrationService:
                     .where(EmbeddingMigration.plan_id == row["plan_id"])
                     .values(
                         status=EmbeddingMigrationStatus.READY,
-                        total_documents=len(documents),
-                        processed_documents=processed,
+                        total_documents=len(seen_documents),
+                        processed_documents=len(seen_documents),
                         error_reason=None,
                         finished_at=datetime.now(UTC),
                         updated_at=datetime.now(UTC),
@@ -444,6 +477,12 @@ class EmbeddingMigrationService:
                 )
                 await db.commit()
             return MigrationOutcome(status=JobStatus.SUCCEEDED, written=written)
+        except asyncio.CancelledError:
+            # 协程被取消（超时、进程级中断）：先把计划与候选代次收敛为失败，再原样抛出。
+            await self._mark_failed(
+                ctx, payload, attempt, generation, row["plan_id"], _INTERRUPTED_REASON
+            )
+            raise
         except Exception as exc:  # noqa: BLE001 - 任务边界：失败收敛为计划与任务状态
             reason = f"{type(exc).__name__}: {exc}"
             logger.warning(
@@ -451,6 +490,41 @@ class EmbeddingMigrationService:
             )
             await self._mark_failed(ctx, payload, attempt, generation, row["plan_id"], reason)
             return MigrationOutcome(status=JobStatus.FAILED, reason=reason)
+
+    async def _pending_versions(
+        self,
+        payload: JobPayloadV1,
+        generation: GenerationRef,
+        done: set[uuid.UUID],
+    ) -> dict[uuid.UUID, dict[uuid.UUID, list[MigrationChunkLike]]]:
+        """当前生效切片里还没重嵌入的版本，按文档、版本分组；全部处理完时为空。"""
+        chunks = await self._chunk_lister(payload.workspace_id, generation.kb_id)
+        documents: dict[uuid.UUID, dict[uuid.UUID, list[MigrationChunkLike]]] = {}
+        for chunk in chunks:
+            ref = chunk.ref
+            if ref.version_id in done:
+                continue
+            documents.setdefault(ref.document_id, {}).setdefault(ref.version_id, []).append(chunk)
+        return documents
+
+    def _heartbeat(
+        self, payload: JobPayloadV1, attempt: AttemptRef
+    ) -> Callable[[], Awaitable[None]]:
+        async def beat() -> None:
+            # 整个版本的嵌入可能连续几分钟不出进度：定时回写心跳，巡检才不会把慢任务当成卡死。
+            async with self._session_factory() as db:
+                conn = await db.connection()
+                await self._jobs.stage(attempt, IngestStage.EMBED, conn)
+                await db.commit()
+
+        return beat
+
+    async def _cancel_queued(
+        self, conn: AsyncConnection, payload: JobPayloadV1, reason: str
+    ) -> None:
+        cancel = getattr(self._jobs, "cancel_queued", None)
+        if cancel is not None:
+            await cancel(payload, reason, conn)
 
     async def _entries(
         self,

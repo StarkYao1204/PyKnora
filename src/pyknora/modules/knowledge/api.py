@@ -23,6 +23,7 @@ from pyknora.contracts.knowledge import (
 )
 from pyknora.modules.knowledge.service import DocumentService, KnowledgeService
 from pyknora.shared.web.dependencies import current_context, require_csrf
+from pyknora.shared.web.errors import not_found
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["knowledge"])
 
@@ -54,7 +55,8 @@ class UpdateKbBody(BaseModel):
 class CreateDocumentBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    title: str = Field(min_length=1, max_length=300)
+    # 与 documents.title 的列宽一致（255）；超出会在落库时才报错，不如入口直接拒绝。
+    title: str = Field(min_length=1, max_length=255)
     source_type: str = Field(default="upload", min_length=1, max_length=32)
 
 
@@ -66,9 +68,16 @@ class CreateDocumentBody(BaseModel):
 )
 async def create_knowledge_base(
     body: CreateKbBody,
+    request: Request,
     ctx: Annotated[AuthContext, Depends(current_context)],
     svc: Annotated[KnowledgeService, Depends(_get_knowledge)],
 ) -> KbView:
+    if body.owner_user_id is not None and body.owner_user_id != ctx.actor_id:
+        # 管理员替别的成员建个人库：归属人必须是本工作区里启用的成员。
+        # 不校验的话会建出一个挂在不存在的账号上、谁也用不了的库。
+        tenancy = request.app.state.container.tenancy
+        if not await tenancy.is_enabled_member(ctx.workspace_id, body.owner_user_id):
+            raise not_found("归属成员不存在或已停用。")
     return await svc.create_knowledge_base(
         ctx,
         name=body.name,

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -18,7 +19,17 @@ from typing import Any
 
 from pyknora.contracts.retrieval import CitationView, Evidence
 from pyknora.modules.qa.citations import parse_markers
-from pyknora.modules.qa.events import CITATIONS, DELTA, DONE, ERROR, META, STAGE
+from pyknora.modules.qa.events import (
+    CITATIONS,
+    DELTA,
+    DONE,
+    ERROR,
+    ERROR_MESSAGE,
+    META,
+    STAGE,
+)
+
+logger = logging.getLogger(__name__)
 
 Persist = Callable[[str, str, list[dict[str, Any]], str, str | None], Awaitable[None]]
 ChatStream = Callable[[str], AsyncIterator[str]]
@@ -111,21 +122,21 @@ async def stream_events(
                 timed_out = True
                 break
             pieces.append(piece)
+            # 先下发再判预算：超限的那一段已经计入落库的回答，用户端必须也收到它，
+            # 否则刷新后回答比流式看到的多出一截。
+            yield DELTA, {"text": piece}
             if approximate_tokens("".join(pieces)) >= max_output_tokens:
                 timed_out = True
                 break
-            yield DELTA, {"text": piece}
-    except Exception as exc:  # 模型/网络故障：终态 error，不再输出 delta
+    except Exception:  # 模型/网络故障：终态 error，不再输出 delta
+        logger.exception("回答生成失败：run_id=%s", run_id)
         answer = "".join(pieces)
         await persist("FAILED", answer, [], "NONE", None)
         yield (
             ERROR,
             {
                 "run_id": str(run_id),
-                "error": {
-                    "code": "DEPENDENCY_UNAVAILABLE",
-                    "message": str(exc) or str(type(exc)),
-                },
+                "error": {"code": "DEPENDENCY_UNAVAILABLE", "message": ERROR_MESSAGE},
             },
         )
         return

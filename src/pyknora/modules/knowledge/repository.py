@@ -22,14 +22,6 @@ _USERS = table(
 )
 
 
-_WORKSPACE_MEMBERS = table(
-    "workspace_members",
-    column("workspace_id", Uuid),
-    column("user_id", Uuid),
-    column("enabled"),
-)
-
-
 class KnowledgeBaseRepository:
     """知识库仓储；所有方法都要求调用方传入已开启的 AsyncSession。"""
 
@@ -68,18 +60,6 @@ class KnowledgeBaseRepository:
             return await db.scalar(select(_USERS.c.display_name).where(_USERS.c.user_id == user_id))
         except Exception:  # noqa: BLE001 - 局部测试库可能没有 users 表
             return None
-
-    async def member_enabled(
-        self, db: AsyncSession, workspace_id: uuid.UUID, user_id: uuid.UUID
-    ) -> bool:
-        """归属成员必须存在且启用（管理员代建用户库时校验）。"""
-        value = await db.scalar(
-            select(_WORKSPACE_MEMBERS.c.enabled).where(
-                _WORKSPACE_MEMBERS.c.workspace_id == workspace_id,
-                _WORKSPACE_MEMBERS.c.user_id == user_id,
-            )
-        )
-        return bool(value)
 
     async def display_names(
         self, db: AsyncSession, user_ids: set[uuid.UUID]

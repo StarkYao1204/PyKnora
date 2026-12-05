@@ -1,9 +1,9 @@
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 
-// 开发时把 /api 代理到后端。默认指向局域网 nginx（80）；
-// 如果后端直接跑在 8000，用 VITE_PROXY_TARGET=http://127.0.0.1:8000 覆盖。
-const target = process.env.VITE_PROXY_TARGET || "http://127.0.0.1:80";
+// 开发时把 /api 代理到本机后端 8000。
+// 如需指向其他地址（例如 LAN nginx），用 VITE_PROXY_TARGET 覆盖。
+const target = process.env.VITE_PROXY_TARGET || "http://127.0.0.1:8000";
 
 export default defineConfig({
   plugins: [vue()],
